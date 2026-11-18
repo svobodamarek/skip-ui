@@ -57,6 +57,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -298,7 +299,14 @@ public struct NavigationStack : View, Renderable {
             }
             topBarHidden.value = false
 
-            let isOverlapped = scrollBehavior.state.overlappedFraction > 0
+            // The bar's scroll state changes with every scrolled pixel. Read through derived
+            // state, the bar is composed again only when what it shows changes: its scroll
+            // state was read directly, and the bar with its toolbar items was composed again
+            // on every frame of a scroll.
+            let isOverlappedState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.overlappedFraction > Float(0.0) } }
+            let overlappedOpacityState = remember(scrollBehavior) { derivedStateOf { min(Float(1.0), scrollBehavior.state.overlappedFraction * Float(5.0)) } }
+            let collapsedFractionState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.collapsedFraction } }
+            let isOverlapped = isOverlappedState.value
             let materialColorScheme: androidx.compose.material3.ColorScheme
             if isOverlapped, let customColorScheme = topBarPreferences?.colorScheme?.asMaterialTheme() {
                 materialColorScheme = customColorScheme
@@ -350,7 +358,7 @@ public struct NavigationStack : View, Renderable {
                             topBarHeightPx.value = bounds.bottom - bounds.top
                         }
                     if !topBarHasColorScheme || isOverlapped, let topBarBackgroundForBrush {
-                        let opacity = topBarHasColorScheme ? 1.0 : isInlineTitleDisplayMode ? min(1.0, Double(scrollBehavior.state.overlappedFraction * 5)) : Double(scrollBehavior.state.collapsedFraction)
+                        let opacity = topBarHasColorScheme ? 1.0 : isInlineTitleDisplayMode ? Double(overlappedOpacityState.value) : Double(collapsedFractionState.value)
                         if let topBarBackgroundBrush = topBarBackgroundForBrush.asBrush(opacity: opacity, animationContext: nil) {
                             topBarModifier = topBarModifier.background(topBarBackgroundBrush)
                         }
@@ -650,6 +658,9 @@ public struct NavigationStack : View, Renderable {
 
     @Composable private func RenderDestination(_ destination: ((Any) -> View)?, arguments: NavigationDestinationArguments, context: ComposeContext) {
         // Break out this function to give it stable arguments and avoid recomosition on push/pop
+        if RetainedContentSettings.logs {
+            LogDestinationRender(owner: self, destination: destination, arguments: arguments, context: context)
+        }
         destination?(arguments.targetValue).Compose(context: context)
     }
 

@@ -153,6 +153,35 @@ class EnvironmentModifier: ModifierProtocol {
     }
 }
 
+/// Bridged environment values set one after another on the same view, as one modifier.
+///
+/// Each `.environment(...)` was a modifier of its own: its content evaluated and rendered
+/// inside a provider of its own, several composition scopes each time. A row of a list sets
+/// some twenty values one after another, and that was a tenth of what composing the row cost.
+/// `View.environment(bridgedKey:value:)` adds to the chain of the view it is called on
+/// instead of wrapping it again.
+final class BridgedEnvironmentModifier: EnvironmentModifier {
+    /// The values in the order their modifiers were applied: the nearest to the view first.
+    let bridgedKeys: [String]
+    let bridgedValues: [EnvironmentSupport?]
+
+    init(keys: [String], values: [EnvironmentSupport?]) {
+        self.bridgedKeys = keys
+        self.bridgedValues = values
+        super.init()
+        self.action = { environment in
+            // Outermost first: where two modifiers set the same key, the one nearer the view
+            // wins, as it does when each has a provider of its own
+            var index = keys.count - 1
+            while index >= 0 {
+                environment.setBridged(key: keys[index], value: values[index])
+                index -= 1
+            }
+            return ComposeResult.ok
+        }
+    }
+}
+
 /// Applies a modifier to a target `View` or `Renderable`.
 ///
 /// - Note: This type conforms to both `View` and `Renderable` so that it can efficiently modify builtin view types that do the same.

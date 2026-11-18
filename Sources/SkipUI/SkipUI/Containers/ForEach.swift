@@ -31,8 +31,13 @@ public final class ForEach : View, Renderable, LazyItemFactory {
     }
 
     // SKIP @bridge
-    public init(startIndex: @escaping () -> Int, endIndex: @escaping () -> Int, identifier: ((Int) -> AnyHashable)?, bridgedContent: @escaping (Int) -> any View) {
+    public init(startIndex: @escaping () -> Int, endIndex: @escaping () -> Int, identifier: ((Int) -> AnyHashable)?, keys: ((Int, Int) -> String)?, bridgedContent: @escaping (Int) -> any View) {
+        // `keys`: the lazy-list keys of the items in a range of indices, joined: see LazyKeyStrings.kt
+        #if SKIP
+        self.identifier = identifier == nil ? nil : lazyIdentifier(identifier!, keys)
+        #else
         self.identifier = identifier == nil ? nil : { identifier!($0 as! Int) }
+        #endif
         // We use start and end index closures so that the values are up to date if the data is mutated. When
         // bridging we perform the mutations by assigning delete/move actions rather than passing `EditActions`
         self.indexRange = { startIndex()..<endIndex() }

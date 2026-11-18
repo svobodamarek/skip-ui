@@ -51,6 +51,8 @@ public final class EnvironmentValues {
     // We type erase all keys and values. The alternative would be to reify these functions.
     let compositionLocals: MutableMap<Any, ProvidableCompositionLocal<Any>> = mutableMapOf()
     let lastSetValues: MutableMap<ProvidableCompositionLocal<Any>, Any> = mutableMapOf()
+    /// The bridged keys that have held a value that cannot be compared: see `RetainedView`.
+    let opaqueBridgedKeys: MutableSet<String> = mutableSetOf()
     let lastSetActions: MutableList<@Composable () -> Void> = mutableListOf()
 
     // SKIP DECLARE: @Composable operator fun <Key, Value> get(key: KClass<Key>): Value where Key: EnvironmentKey<Value>
@@ -79,6 +81,9 @@ public final class EnvironmentValues {
             action()
         }
         lastSetActions.clear()
+        if RetainedContentSettings.logs {
+            LogEnvironmentChurn(values: lastSetValues)
+        }
         let provided = lastSetValues.map { entry in
             // SKIP INSERT: val element = entry.key provides entry.value
             element
@@ -142,6 +147,9 @@ public final class EnvironmentValues {
     public func setBridged(key: String, value: EnvironmentSupport?) {
         guard !setBuiltinBridged(key: key, value: value) else {
             return
+        }
+        if value?.isOpaque == true {
+            opaqueBridgedKeys.add(key)
         }
         let compositionLocal = bridgedCompositionLocal(key: key)
         lastSetValues[compositionLocal] = value ?? Unit
@@ -222,10 +230,11 @@ extension View {
     // SKIP @bridge
     public func environment(bridgedKey: String, value: EnvironmentSupport?) -> any View {
         #if SKIP
-        return ModifiedContent(content: self, modifier: EnvironmentModifier { environment in
-            environment.setBridged(key: bridgedKey, value: value)
-            return ComposeResult.ok
-        })
+        // One modifier for a chain of them: see BridgedEnvironmentModifier
+        if let modified = self as? ModifiedContent, let chain = modified.modifier as? BridgedEnvironmentModifier, let target = modified.view {
+            return ModifiedContent(content: target, modifier: BridgedEnvironmentModifier(keys: chain.bridgedKeys + [bridgedKey], values: chain.bridgedValues + [value]))
+        }
+        return ModifiedContent(content: self, modifier: BridgedEnvironmentModifier(keys: [bridgedKey], values: [value]))
         #else
         return self
         #endif
@@ -653,6 +662,12 @@ extension EnvironmentValues {
         set { setBuiltinValue(key: "_flexibleWidthModifier", value: newValue, defaultValue: { nil }) }
     }
 
+    /// Where the enclosing flexible container sits: see `FlexibleSite` in FlexiblePropagation.kt
+    var _flexibleSite: FlexibleSite? {
+        get { builtinValue(key: "_flexibleSite", defaultValue: { nil }) as! FlexibleSite? }
+        set { setBuiltinValue(key: "_flexibleSite", value: newValue, defaultValue: { nil }) }
+    }
+
     var _foregroundStyle: ShapeStyle? {
         get { builtinValue(key: "_foregroundStyle", defaultValue: { nil }) as! ShapeStyle? }
         // Avoid recursive foreground style lookup
@@ -722,6 +737,13 @@ extension EnvironmentValues {
     var _lineLimitReservesSpace: Bool? {
         get { builtinValue(key: "_lineLimitReservesSpace", defaultValue: { nil }) as! Bool? }
         set { setBuiltinValue(key: "_lineLimitReservesSpace", value: newValue, defaultValue: { nil }) }
+    }
+
+    /// Whether lazy scroll content starts at its end and stays there when the content
+    /// or the viewport changes size: `defaultScrollAnchor(.bottom)`.
+    var _defaultScrollAnchorIsBottom: Bool {
+        get { builtinValue(key: "_defaultScrollAnchorIsBottom", defaultValue: { false }) as! Bool }
+        set { setBuiltinValue(key: "_defaultScrollAnchorIsBottom", value: newValue, defaultValue: { false }) }
     }
     
     var _listItemTint: Color? {

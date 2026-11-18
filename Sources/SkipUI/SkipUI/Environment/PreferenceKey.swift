@@ -90,7 +90,7 @@ final class PreferenceValues {
 }
 
 /// Used internally by our preferences system to collect preferences and recompose on change.
-struct PreferenceCollector<Value> {
+struct PreferenceCollector<Value>: Equatable {
     let key: Any
     let state: MutableState<Preference<Value>>
     let isErasable: Bool
@@ -99,6 +99,14 @@ struct PreferenceCollector<Value> {
         self.key = key
         self.state = state
         self.isErasable = isErasable
+    }
+
+    // A collector is made on every composition of the view that collects, and handed to its content as an
+    // environment value. Compared by identity, each new one counted as a change and composed every contributor
+    // again (each `.toolbar`, `.navigationTitle`, scroll target...), which contributed again in turn. Two
+    // collectors that write to the same state are the same collector.
+    static func ==(lhs: PreferenceCollector<Value>, rhs: PreferenceCollector<Value>) -> Bool {
+        return lhs.isErasable == rhs.isErasable && lhs.state === rhs.state && lhs.key == rhs.key
     }
 
     /// Contribute a value to the collected preference.

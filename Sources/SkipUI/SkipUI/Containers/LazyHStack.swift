@@ -65,6 +65,9 @@ public struct LazyHStack : View, Renderable {
         // lists, so turn off fill behavior if vertically scrolling
         let fillHeight = !EnvironmentValues.shared._layoutScrollAxes.contains(.vertical)
         ComposeContainer(axis: .horizontal, scrollAxes: scrollAxes, modifier: context.modifier, fillHeight: fillHeight) { modifier in
+            // Every item is built alike: a container in a new item starts from what the one at its
+            // place in the item before learned (FlexibleSite in FlexiblePropagation.kt)
+            EnvironmentValues.shared._flexibleSite?.itemRoots = true
             // Integrate with ScrollViewReader
             let listState = rememberLazyListState()
             let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(listState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
@@ -83,19 +86,10 @@ public struct LazyHStack : View, Renderable {
             PreferenceValues.shared.contribute(context: context, key: ScrollToIDPreferenceKey.self, value: scrollToID)
 
             // Observe scroll position changes and contribute them via preferences
-            let scrollPositionState = remember { mutableStateOf<ScrollPositionState?>(nil) }
-            let currentItemCollector = rememberUpdatedState(itemCollector.value)
-            LaunchedEffect(listState) {
-                snapshotFlow { listState.firstVisibleItemIndex }
-                .distinctUntilChanged()
-                .collect { index in
-                    let id = currentItemCollector.value.id(for: index)
-                    scrollPositionState.value = ScrollPositionState(id: id)
-                }
-            }
-            if let scrollPosition = scrollPositionState.value {
-                PreferenceValues.shared.contribute(context: context, key: ScrollPositionPreferenceKey.self, value: scrollPosition)
-            }
+            // In a composable of its own: the first visible index changes all the
+            // time while scrolling, and a read here would compose this container and
+            // every visible row again for each row scrolled (upstream skip-ui 4ac6fcc).
+            ContributeScrollPosition(context: context, scrollState: listState, itemCollector: itemCollector.value) { listState.firstVisibleItemIndex }
 
             EnvironmentValues.shared.setValues {
                 $0.set_scrollTargetBehavior(nil)

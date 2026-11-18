@@ -4,7 +4,9 @@
 import Foundation
 #if SKIP
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.ContentAlpha
@@ -17,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.text.TextRange
@@ -35,13 +38,16 @@ public struct TextField : View, Renderable {
     let label: ComposeBuilder
     let prompt: Text?
     let isSecure: Bool
+    /// A field made with `axis: .vertical`: it grows with its text, up to the line limit.
+    let isVertical: Bool
 
-    public init(text: Binding<String>, selection: Binding<TextSelection?>? = nil, prompt: Text? = nil, isSecure: Bool = false, @ViewBuilder label: () -> any View) {
+    public init(text: Binding<String>, selection: Binding<TextSelection?>? = nil, prompt: Text? = nil, isSecure: Bool = false, isVertical: Bool = false, @ViewBuilder label: () -> any View) {
         self.text = text
         self.selection = selection
         self.label = ComposeBuilder.from(label)
         self.prompt = prompt
         self.isSecure = isSecure
+        self.isVertical = isVertical
     }
 
     // SKIP @bridge
@@ -51,6 +57,17 @@ public struct TextField : View, Renderable {
         self.label = ComposeBuilder.from { bridgedLabel }
         self.prompt = prompt
         self.isSecure = isSecure
+        self.isVertical = false
+    }
+
+    // SKIP @bridge
+    public init(getText: @escaping () -> String, setText: @escaping (String) -> Void, getSelection: @escaping () -> TextSelection?, setSelection: @escaping (TextSelection?) -> Void, prompt: Text?, isSecure: Bool, isVertical: Bool, bridgedLabel: any View) {
+        self.text = Binding(get: getText, set: setText)
+        self.selection = Binding(get: getSelection, set: setSelection)
+        self.label = ComposeBuilder.from { bridgedLabel }
+        self.prompt = prompt
+        self.isSecure = isSecure
+        self.isVertical = isVertical
     }
 
     public init(_ title: String, text: Binding<String>, selection: Binding<TextSelection?>? = nil, prompt: Text? = nil) {
@@ -65,39 +82,32 @@ public struct TextField : View, Renderable {
         self.init(text: text, selection: selection, prompt: prompt, label: { Text(titleResource) })
     }
 
-    @available(*, unavailable)
     public init(_ titleKey: LocalizedStringKey, text: Binding<String>, axis: Axis) {
-        self.init(titleKey, text: text)
+        self.init(text: text, isVertical: axis == Axis.vertical, label: { Text(titleKey) })
     }
 
-    @available(*, unavailable)
     public init(_ titleResource: LocalizedStringResource, text: Binding<String>, axis: Axis) {
-        self.init(titleResource, text: text)
+        self.init(text: text, isVertical: axis == Axis.vertical, label: { Text(titleResource) })
     }
 
-    @available(*, unavailable)
     public init(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text?, axis: Axis) {
-        self.init(titleKey, text: text, prompt: prompt)
+        self.init(text: text, prompt: prompt, isVertical: axis == Axis.vertical, label: { Text(titleKey) })
     }
 
-    @available(*, unavailable)
     public init(_ titleResource: LocalizedStringResource, text: Binding<String>, prompt: Text?, axis: Axis) {
-        self.init(titleResource, text: text, prompt: prompt)
+        self.init(text: text, prompt: prompt, isVertical: axis == Axis.vertical, label: { Text(titleResource) })
     }
 
-    @available(*, unavailable)
     public init(_ title: String, text: Binding<String>, axis: Axis) {
-        self.init(title, text: text)
+        self.init(text: text, isVertical: axis == Axis.vertical, label: { Text(verbatim: title) })
     }
 
-    @available(*, unavailable)
     public init(_ title: String, text: Binding<String>, prompt: Text?, axis: Axis) {
-        self.init(title, text: text, prompt: prompt)
+        self.init(text: text, prompt: prompt, isVertical: axis == Axis.vertical, label: { Text(verbatim: title) })
     }
 
-    @available(*, unavailable)
     public init(text: Binding<String>, prompt: Text? = nil, axis: Axis, @ViewBuilder label: () -> any View) {
-        self.init(text: text, prompt: prompt, label: label)
+        self.init(text: text, prompt: prompt, isVertical: axis == Axis.vertical, label: label)
     }
 
     #if SKIP
@@ -132,14 +142,43 @@ public struct TextField : View, Renderable {
         
         let textAlign = EnvironmentValues.shared.multilineTextAlignment.asTextAlign()
         let alignedTextStyle = animatable.value.merge(TextStyle(textAlign: textAlign))
-        
+
+        // A vertical field grows with its text up to the line limit; any other is one line.
+        let lineLimit = EnvironmentValues.shared.lineLimit
+        let maxLines = isVertical ? (lineLimit ?? Int.MAX_VALUE) : 1
+        let isEnabled = EnvironmentValues.shared.isEnabled
+
+        if EnvironmentValues.shared._textFieldStyle == TextFieldStyle.plain {
+            // The plain style has no chrome: the text at its own height, as in SwiftUI,
+            // not Material's 56dp outlined field with its content padding and clear borders.
+            var plainColor = Self.textColor(styleInfo: styleInfo, enabled: isEnabled)
+            if plainColor == androidx.compose.ui.graphics.Color.Unspecified {
+                let primaryColor = Color.primary.colorImpl()
+                plainColor = isEnabled ? primaryColor : primaryColor.copy(alpha: ContentAlpha.disabled)
+            }
+            let cursorColor = (EnvironmentValues.shared._tint ?? Color.accentColor).colorImpl()
+            BasicTextField(value: currentTextFieldValue, onValueChange: { value in
+                text.wrappedValue = value.text
+                selection?.wrappedValue = TextSelection(range: value.selection.start..<value.selection.end)
+                textFieldValue.value = value
+            }, modifier: context.modifier.fillWidth(), enabled: isEnabled, textStyle: alignedTextStyle.merge(TextStyle(color: plainColor)), keyboardOptions: keyboardOptions, keyboardActions: keyboardActions, singleLine: !isVertical, maxLines: maxLines, visualTransformation: visualTransformation, cursorBrush: SolidColor(cursorColor), decorationBox: { innerTextField in
+                Box {
+                    if currentTextFieldValue.text.isEmpty {
+                        Self.Placeholder(prompt: prompt ?? label, context: contentContext)
+                    }
+                    innerTextField()
+                }
+            })
+            return
+        }
+
         var options = Material3TextFieldOptions(value: currentTextFieldValue, onValueChange: { value in
             text.wrappedValue = value.text
             selection?.wrappedValue = TextSelection(range: value.selection.start..<value.selection.end)
             textFieldValue.value = value
         }, placeholder: {
             Self.Placeholder(prompt: prompt ?? label, context: contentContext)
-        }, modifier: context.modifier.fillWidth(), textStyle: alignedTextStyle, enabled: EnvironmentValues.shared.isEnabled, singleLine: true, visualTransformation: visualTransformation, keyboardOptions: keyboardOptions, keyboardActions: keyboardActions, maxLines: 1, shape: OutlinedTextFieldDefaults.shape, colors: colors)
+        }, modifier: context.modifier.fillWidth(), textStyle: alignedTextStyle, enabled: isEnabled, singleLine: !isVertical, visualTransformation: visualTransformation, keyboardOptions: keyboardOptions, keyboardActions: keyboardActions, maxLines: maxLines, shape: OutlinedTextFieldDefaults.shape, colors: colors)
         if let updateOptions = EnvironmentValues.shared._material3TextField {
             options = updateOptions(options)
         }

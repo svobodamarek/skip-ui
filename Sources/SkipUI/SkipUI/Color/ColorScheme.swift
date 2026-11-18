@@ -9,6 +9,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 #endif
 
@@ -24,9 +25,21 @@ public enum ColorScheme : Int, CaseIterable, Hashable {
     }
 
     /// Return the material color scheme for this scheme.
+    ///
+    /// The same object for as long as what it is made from is the same. Material supplies its
+    /// color scheme as a static composition local and compares schemes by identity: a new
+    /// object, even with equal colors, counts as a changed theme, and Compose then composes
+    /// everything under that `MaterialTheme` again without skipping anything. A scheme built
+    /// on every call did that to all content under `.colorScheme` / `.environment(\.colorScheme)`
+    /// each time the modifier was rendered.
     @Composable public func asMaterialTheme() -> androidx.compose.material3.ColorScheme {
         let context = LocalContext.current
+        let configuration = LocalConfiguration.current
         let isDarkMode = self == ColorScheme.dark
+        let customization = EnvironmentValues.shared._material3ColorScheme
+        if customization == nil, let cached = MaterialColorSchemeCache.scheme(isDark: isDarkMode, configuration: configuration) {
+            return cached
+        }
         // Dynamic color is available on Android 12+
         let isDynamicColor = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
         var colorScheme: androidx.compose.material3.ColorScheme
@@ -38,7 +51,8 @@ public enum ColorScheme : Int, CaseIterable, Hashable {
         if let primary = Color.assetAccentColor(colorScheme: isDarkMode ? ColorScheme.dark : ColorScheme.light) {
             colorScheme = colorScheme.copy(primary: primary)
         }
-        guard let customization = EnvironmentValues.shared._material3ColorScheme else {
+        guard let customization else {
+            MaterialColorSchemeCache.store(colorScheme, isDark: isDarkMode, configuration: configuration)
             return colorScheme
         }
         return customization(colorScheme, isDarkMode)

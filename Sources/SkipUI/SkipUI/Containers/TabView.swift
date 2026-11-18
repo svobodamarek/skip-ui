@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -217,7 +219,12 @@ public struct TabView : View, Renderable {
             if let tab = renderable.strip() as? Tab {
                 return tab
             } else if let tabItemModifier = renderable.forEachModifier(perform: { $0 as? TabItemModifier }) as? TabItemModifier {
-                return Tab(content: { renderable.asView() }, label: { tabItemModifier.label })
+                // A `.badge` beside the `.tabItem` shows on the tab's icon, as on iOS.
+                var tab = Tab(content: { renderable.asView() }, label: { tabItemModifier.label })
+                let badgeModifier = BadgeModifier.combined(for: renderable)
+                tab.badge = badgeModifier.badge
+                tab.liveBadgeCount = badgeModifier.liveCount
+                return tab
             } else {
                 return nil
             }
@@ -330,7 +337,25 @@ public struct TabView : View, Renderable {
                     }
                     let itemIcon: @Composable (Int) -> Void = { tabIndex in
                         let tab = tabsState.value[tabIndex]
-                        tab?.RenderImage(context: tabContext)
+                        var badge = tab?.badge
+                        // Read here, in the icon's own scope: a change of the
+                        // count draws this icon again, not the tabs.
+                        if let liveBadgeCount = tab?.liveBadgeCount {
+                            let count = liveBadgeCount()
+                            badge = count == 0 ? nil : Text(verbatim: String(count))
+                        }
+                        if let badge {
+                            let badgeText = badge.localizedTextString()
+                            BadgedBox(badge: {
+                                Badge {
+                                    androidx.compose.material3.Text(text: badgeText, maxLines: 1)
+                                }
+                            }) {
+                                tab?.RenderImage(context: tabContext)
+                            }
+                        } else {
+                            tab?.RenderImage(context: tabContext)
+                        }
                     }
                     let itemLabel: @Composable (Int) -> Void = { tabIndex in
                         let tab = tabsState.value[tabIndex]
@@ -386,8 +411,14 @@ public struct TabView : View, Renderable {
                             let tabIndex = (key as! SkipTabViewRouteKey).index
                             // Inset manually where our container ignored the safe area, but we aren't showing a bar
                             let topPadding = ignoresSafeAreaEdges.contains(.top) ? WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() : 0.dp
+                            // A bar hidden by `.toolbar(.hidden, for: .tabBar)` belongs to a pushed screen: its
+                            // navigation stack insets for the system bar itself. Padding here as well left a
+                            // band of the tab view's background under that screen whenever the hidden bar's
+                            // position had been cleared (it often keeps its last value, so this showed after a
+                            // cold start and not after a warm one).
+                            let isBarHiddenByPreference = reducedTabBarPreferences.visibility == Visibility.hidden
                             var bottomPadding = 0.dp
-                            if bottomBarTopPx.value <= Float(0.0) && ignoresSafeAreaEdges.contains(.bottom) {
+                            if bottomBarTopPx.value <= Float(0.0) && ignoresSafeAreaEdges.contains(.bottom) && !isBarHiddenByPreference {
                                 bottomPadding = max(0.dp, WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() - WindowInsets.ime.asPaddingValues().calculateBottomPadding())
                             }
                             let contentModifier = Modifier.fillMaxSize().padding(top: topPadding, bottom: bottomPadding)
@@ -635,6 +666,10 @@ public struct Tab : TabContent, Renderable {
     let label: ComposeBuilder
     let content: ComposeBuilder
     let value: Any?
+    /// The badge on the tab's icon, from a `.badge` beside its `.tabItem`.
+    var badge: Text? = nil
+    /// The badge's count from `badge(bridgedLiveCount:)`, read when the icon is drawn.
+    var liveBadgeCount: (() -> Int)? = nil
 
     public init(_ title: String, image: String, value: Any?, role: TabRole? = nil, @ViewBuilder content: () -> any View) {
         self.label = ComposeBuilder(view: Label(title, image: image))
@@ -744,10 +779,24 @@ public struct Tab : TabContent, Renderable {
     @Composable func RenderTitle(context: ComposeContext) {
         let renderable = label.Evaluate(context: context, options: 0).firstOrNull() ?? EmptyView()
         let stripped = renderable.strip()
-        if let label = stripped as? Label {
-            label.RenderTitle(context: context)
-        } else if stripped is Text {
-            renderable.Render(context: context)
+        // A tab's title is one line, as on iOS: a title wider than its item
+        // shrinks before it is cut, rather than wrapping under the bar.
+        EnvironmentValues.shared.setValues {
+            if $0.lineLimit == nil {
+                $0.setlineLimit(1)
+            }
+            var textEnvironment = $0._textEnvironment
+            if textEnvironment.minimumScaleFactor == nil {
+                textEnvironment.minimumScaleFactor = 0.75
+                $0.set_textEnvironment(textEnvironment)
+            }
+            return ComposeResult.ok
+        } in: {
+            if let label = stripped as? Label {
+                label.RenderTitle(context: context)
+            } else if stripped is Text {
+                renderable.Render(context: context)
+            }
         }
     }
 

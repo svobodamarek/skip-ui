@@ -339,18 +339,14 @@ final class DisableScrollToDismissConnection : NestedScrollConnection {
                 continue
             }
             ConfirmationDialogButton(action: { isPresented.set(false); button.action() }) {
-                let text = button.label.Evaluate(context: context, options: 0).mapNotNull {
-                    $0.strip() as? Text
-                }.firstOrNull()
+                let text = ConfirmationDialogButtonText(label: button.label, context: context)
                 let color = button.role == .destructive ? Color.red.colorImpl() : tint
                 androidx.compose.material3.Text(modifier: buttonModifier, color: color, text: text?.localizedTextString() ?? "", maxLines: 1, style: buttonFont.fontImpl())
             }
         } else if let navigationLink = actionRenderable.strip() as? NavigationLink {
             let navigationAction = navigationLink.navigationAction()
             ConfirmationDialogButton(action: { isPresented.set(false); navigationAction() }) {
-                let text = navigationLink.label.Evaluate(context: context, options: 0).mapNotNull {
-                    $0.strip() as? Text
-                }.firstOrNull()
+                let text = ConfirmationDialogButtonText(label: navigationLink.label, context: context)
                 androidx.compose.material3.Text(modifier: buttonModifier, color: tint, text: text?.localizedTextString() ?? "", maxLines: 1, style: buttonFont.fontImpl())
             }
         }
@@ -358,9 +354,7 @@ final class DisableScrollToDismissConnection : NestedScrollConnection {
     }
     if let cancelButton {
         ConfirmationDialogButton(action: { isPresented.set(false); cancelButton.action() }) {
-            let text = cancelButton.label.Evaluate(context: context, options: 0).mapNotNull {
-                $0.strip() as? Text
-            }.firstOrNull()
+            let text = ConfirmationDialogButtonText(label: cancelButton.label, context: context)
             androidx.compose.material3.Text(modifier: buttonModifier, color: tint, text: text?.localizedTextString() ?? "", maxLines: 1, style: buttonFont.bold().fontImpl())
         }
     } else {
@@ -368,6 +362,26 @@ final class DisableScrollToDismissConnection : NestedScrollConnection {
             androidx.compose.material3.Text(modifier: buttonModifier, color: tint, text: stringResource(android.R.string.cancel), style: buttonFont.bold().fontImpl())
         }
     }
+}
+
+/// The text a dialog button shows: its `Text` label, or the title of its `Label`.
+/// A dialog draws no icons, as on iOS, so a labeled button keeps its title.
+@Composable func ConfirmationDialogButtonText(label: any View, context: ComposeContext) -> Text? {
+    for renderable in label.Evaluate(context: context, options: 0) {
+        let stripped = renderable.strip()
+        if let text = stripped as? Text {
+            return text
+        }
+        if let titled = stripped as? Label {
+            let title = titled.title.Evaluate(context: context, options: 0).mapNotNull {
+                $0.strip() as? Text
+            }.firstOrNull()
+            if let title {
+                return title
+            }
+        }
+    }
+    return nil
 }
 
 @Composable func ConfirmationDialogButton(action: () -> Void, content: @Composable () -> Void) {

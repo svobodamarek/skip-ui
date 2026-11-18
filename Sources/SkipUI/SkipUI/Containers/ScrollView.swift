@@ -17,6 +17,10 @@ import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +57,7 @@ public struct ScrollView : View, Renderable {
     #if SKIP
     // SKIP INSERT: @OptIn(ExperimentalMaterialApi::class)
     @Composable override func Render(context: ComposeContext) {
+        LogWatchScope(what: "scroll view")
         // Some components in Compose have their own scrolling built in
         let builtinScrollAxisSet = rememberSaveable(stateSaver: context.stateSaver as! Saver<Preference<Axis.Set>, Any>) { mutableStateOf(Preference<Axis.Set>(key: BuiltinScrollAxisSetPreferenceKey.self)) }
         let builtinScrollAxisSetCollector = PreferenceCollector<Axis.Set>(key: BuiltinScrollAxisSetPreferenceKey.self, state: builtinScrollAxisSet)
@@ -83,7 +88,9 @@ public struct ScrollView : View, Renderable {
 
         let contentContext = context.content()
         ComposeContainer(scrollAxes: effectiveScrollAxes, modifier: context.modifier, fillWidth: axes.contains(.horizontal), fillHeight: axes.contains(.vertical)) { modifier in
+            LogWatchScope(what: "scroll view container content")
             IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier) { _, safeAreaEdges in
+                LogWatchScope(what: "scroll view safe area content")
                 var containerModifier: Modifier = Modifier
                 if wantsVerticalScroll {
                     containerModifier = containerModifier.fillMaxHeight()
@@ -273,6 +280,26 @@ struct ScrollPositionPreferenceKey: PreferenceKey {
         value = nextValue()
     }
 }
+
+/// Observe a lazy container's first visible item and contribute its ID as the scroll position preference.
+///
+/// This must remain its own composable: the first visible index changes continually while scrolling, and reading
+/// the resulting state in the lazy container's scope would recompose the container and all of its visible items.
+@Composable func ContributeScrollPosition(context: ComposeContext, scrollState: Any, itemCollector: LazyItemCollector, firstVisibleItemIndex: () -> Int) {
+    let scrollPositionState = remember { mutableStateOf<ScrollPositionState?>(nil) }
+    let currentItemCollector = rememberUpdatedState(itemCollector)
+    LaunchedEffect(scrollState) {
+        snapshotFlow { firstVisibleItemIndex() }
+        .distinctUntilChanged()
+        .collect { index in
+            let id = currentItemCollector.value.id(for: index)
+            scrollPositionState.value = ScrollPositionState(id: id)
+        }
+    }
+    if let scrollPosition = scrollPositionState.value {
+        PreferenceValues.shared.contribute(context: context, key: ScrollPositionPreferenceKey.self, value: scrollPosition)
+    }
+}
 #endif
 
 public struct ScrollPosition {
@@ -456,6 +483,26 @@ extension View {
     @available(*, unavailable)
     public func scrollIndicatorsFlash(trigger value: some Equatable) -> some View {
         return self
+    }
+
+    /// Where scroll content rests before the user scrolls it. Only `.bottom` has an
+    /// effect, on a lazy vertical stack: it starts at its end and stays there while
+    /// its content or its viewport changes size, until the user scrolls away.
+    public func defaultScrollAnchor(_ anchor: UnitPoint?) -> any View {
+        #if SKIP
+        return environment(\._defaultScrollAnchorIsBottom, anchor == UnitPoint.bottom, affectsEvaluate: false)
+        #else
+        return self
+        #endif
+    }
+
+    // SKIP @bridge
+    public func defaultScrollAnchor(bridgedIsBottom: Bool) -> any View {
+        #if SKIP
+        return environment(\._defaultScrollAnchorIsBottom, bridgedIsBottom, affectsEvaluate: false)
+        #else
+        return self
+        #endif
     }
 
     public func scrollPosition(id: Binding<(some Hashable)?>, anchor: UnitPoint? = nil) -> some View {

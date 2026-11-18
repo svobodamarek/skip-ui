@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -193,6 +194,25 @@ extension View {
 
     public func badge(_ key: LocalizedStringKey) -> any View {
         return badge(Text(key))
+    }
+
+    /// A tab's badge whose count is read where the badge is drawn.
+    ///
+    /// `badge(_:)` takes a value, so the view that builds the tabs reads the
+    /// count in its own body. A view's body is evaluated in the composition
+    /// scope of the nearest drawn container above it, and that scope is built
+    /// again when the count changes: a count read beside the root's tabs built
+    /// the whole screen again, every tab's content with it, for each message
+    /// that arrived. The tab bar calls this closure inside the tab icon's own
+    /// scope, and a change of what it reads draws the icon again and nothing
+    /// else. Only a tab bar reads it; zero shows no badge.
+    // SKIP @bridge
+    public func badge(bridgedLiveCount: @escaping () -> Int) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: BadgeModifier(liveCount: bridgedLiveCount))
+        #else
+        return self
+        #endif
     }
 
     @available(*, unavailable)
@@ -375,6 +395,23 @@ extension View {
     // SKIP @bridge
     public func contextMenu(bridgedMenuItems: any View) -> any View {
         return contextMenu(menuItems: { bridgedMenuItems })
+    }
+
+    /// A context menu whose items are made when the menu opens.
+    ///
+    /// The bridged `contextMenu(bridgedMenuItems:)` takes the finished items: a
+    /// native SwiftUI row built every button and label of a menu that is rarely
+    /// opened, across JNI, each time the row was built. For the rows of a list
+    /// that was a large part of the cost of scrolling.
+    // SKIP @bridge
+    public func lazyContextMenu(bridgedMenuItems: @escaping () -> any View) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: ContextMenuModifier(menuItems: ComposeBuilder(content: { context in
+            return bridgedMenuItems().Compose(context: context)
+        })))
+        #else
+        return self
+        #endif
     }
 
     public func contextMenu(@ViewBuilder menuItems: () -> any View, @ViewBuilder preview: () -> any View) -> some View {
@@ -966,25 +1003,85 @@ extension View {
     public func onGeometryChangeErased<T>(of transform: @escaping (GeometryProxy) -> T, action: @escaping (_ oldValue: T, _ newValue: T) -> Void) -> any View {
         #if SKIP
         return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
-            let globalFramePx = remember { mutableStateOf<Rect?>(nil) }
-            let previousValue = remember { mutableStateOf(nil as Any?) }
+            // As upstream skip-ui 7c56bff: the size and the frame are tracked apart, and the
+            // last value is kept outside Compose state, so that writing it composes nothing.
+            let geometry = remember { GeometryReaderState() }
+            let storage = remember { GeometryChangeValueStorage() }
             let density = LocalDensity.current
+            let safeArea = EnvironmentValues.shared._safeArea
 
-            if let rect = globalFramePx.value {
-                let proxy = GeometryProxy(globalFramePx: rect, density: density, safeArea: EnvironmentValues.shared._safeArea)
+            if geometry.isPositioned {
+                let proxy = GeometryProxy(sizePx: geometry.sizePx, globalFramePx: geometry.globalFramePx, density: density, safeArea: safeArea)
                 let newValue = transform(proxy)
-                let oldValue = previousValue.value as? T
+                let oldValue = storage.previousValue as? T
                 if oldValue == nil || oldValue != newValue {
                     let effectiveOldValue = oldValue ?? newValue
-                    previousValue.value = newValue
+                    storage.previousValue = newValue
                     SideEffect { action(effectiveOldValue, newValue) }
                 }
             }
 
             var updatedContext = context
-            updatedContext.modifier = context.modifier.onGloballyPositionedInRoot { rect in
-                globalFramePx.value = rect
+            updatedContext.modifier = context.modifier.onGloballyPositioned {
+                geometry.update(coordinates: $0)
             }
+            renderable.Render(context: updatedContext)
+        })
+        #else
+        return self
+        #endif
+    }
+
+    /// Reports this view's bounds in the root, in points, each time layout places
+    /// it somewhere new, and `(0, 0, -1, -1)` once when the view leaves.
+    ///
+    /// `GeometryReader` and `onGeometryChange` keep the frame in Compose state: a
+    /// view that moves is composed again on every frame, with everything its
+    /// content builds. For the rows of a scrolling list that is every visible row
+    /// on every scrolled frame. This callback runs from layout and composes nothing.
+    ///
+    /// The bounds are clipped like `GeometryProxy.frame(in: .global)`: a view that
+    /// is clipped away entirely reports nothing and keeps its last bounds.
+    ///
+    /// A new token reports the current bounds again, to the action that came with
+    /// it: for a caller that files the bounds under a key which can change while
+    /// the view stays where it is.
+    // SKIP @bridge
+    public func onGlobalFrameChange(bridgedToken: Int, bridgedAction: @escaping (Double, Double, Double, Double) -> Void) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
+            let scale = Double(LocalDensity.current.density)
+            let action = rememberUpdatedState(bridgedAction)
+            // Reports at most every 32 ms while the view moves: see GlobalFrameChange.kt
+            let reporter = remember { GlobalFrameChangeReporter() }
+            reporter.scale = scale
+            if reporter.token != bridgedToken {
+                let isFirstToken = reporter.token == nil
+                reporter.token = bridgedToken
+                if !isFirstToken, let bounds = reporter.currentBounds() {
+                    SideEffect {
+                        bridgedAction(Double(bounds.left) / scale, Double(bounds.top) / scale, Double(bounds.width) / scale, Double(bounds.height) / scale)
+                    }
+                }
+            }
+            DisposableEffect(true) {
+                onDispose {
+                    reporter.dispose()
+                    action.value(0.0, 0.0, -1.0, -1.0)
+                }
+            }
+            // One modifier for the life of this view, so that the context it travels in compares
+            // equal from one composition to the next (a retained view below is then skipped). It
+            // reads the current action through `action`.
+            let positioned = remember(reporter) {
+                Modifier.onGloballyPositioned {
+                    reporter.positioned($0) { left, top, width, height in
+                        action.value(left, top, width, height)
+                    }
+                }
+            }
+            var updatedContext = context
+            updatedContext.modifier = context.modifier.then(positioned)
             renderable.Render(context: updatedContext)
         })
         #else
@@ -1460,6 +1557,18 @@ final class PaddingModifier: RenderModifier {
                 } in: {
                     renderable.Render(context: context)
                 }
+            } else if LayoutFastPaths.padding && insets.top >= 0.0 && insets.bottom >= 0.0 && insets.leading >= 0.0 && insets.trailing >= 0.0
+                        && (stripped is Text || stripped is HStack || stripped is VStack || stripped is ZStack) {
+                // Padding as a Compose modifier on the padded view itself. `PaddingLayout` wraps
+                // the view in a container that has to learn whether its content expands, with
+                // the environment, the state and the layout node every flexible container has:
+                // some sixteen composed scopes for each padding, and a row of a list has ten.
+                // A modifier needs none of it: what the view asks of the container around it
+                // (to fill, to share a stack's space) now reaches that container directly, and
+                // the padding is inside whatever size the view is given. Only for views known
+                // to put the context's modifier on their own root, and not for a negative
+                // inset, which a modifier cannot express.
+                renderable.Render(context: context.content(modifier: context.modifier.padding(start: insets.leading.dp, top: insets.top.dp, end: insets.trailing.dp, bottom: insets.bottom.dp)))
             } else {
                 PaddingLayout(content: renderable, padding: insets, context: context)
             }
@@ -1571,6 +1680,13 @@ final class ZIndexModifier: RenderModifier {
     }
 }
 
+/// The last value `onGeometryChange` gave its action.
+final class GeometryChangeValueStorage {
+    var previousValue: Any? = nil
+}
+
+/// The last bounds `onGlobalFrameChange` reported. Deliberately not Compose
+/// state: writing it must not compose anything again.
 /// Animated border modifier that animates both the shape style and border width.
 final class AnimatedBorderModifier: RenderModifier {
     let style: any ShapeStyle

@@ -2,62 +2,66 @@
 // SPDX-License-Identifier: MPL-2.0
 package skip.ui
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.ceil
 
 /// Compose the given content with a drop shadow on all non-transparent pixels.
+///
+/// The content is composed once. Its drawing is recorded into a layer that is
+/// drawn twice: tinted with the shadow color (and blurred) at the shadow's
+/// offset, then as itself on top.
+///
+/// The shadow was a second composition of the content: every view under a
+/// `.shadow` was built, measured and drawn twice, and the copy was blurred in an
+/// offscreen layer on every frame even for a radius below one pixel. A list
+/// whose rows have a shadow (a chat bubble) paid that for each row it composed
+/// and for each row on each scrolled frame.
 @Composable fun Shadowed(context: ComposeContext, color: Color, offsetX: Dp, offsetY: Dp, blurRadius: Dp, content: @Composable (ComposeContext) -> Unit) {
     val density = LocalDensity.current
-    val offsetXPx = with(density) { offsetX.toPx() }.toInt()
-    val offsetYPx = with(density) { offsetY.toPx() }.toInt()
-    val blurRadiusPx = ceil(with(density) { blurRadius.toPx() }).toInt()
+    val offsetXPx = with(density) { offsetX.toPx() }.toInt().toFloat()
+    val offsetYPx = with(density) { offsetY.toPx() }.toInt().toFloat()
+    val blurRadiusPx = with(density) { blurRadius.toPx() }
+    // A blur below one pixel changes nothing that can be seen and still costs a filter pass per frame
+    val blurs = blurRadiusPx >= 1f
+    // Room around the content for the blur to spread into
+    val spreadPx = if (blurs) ceil(blurRadiusPx * 2f).toInt() + 2 else 0
 
-    val contentContext = context.content()
-    val shadowContext = context.content(modifier = Modifier
-        .drawWithContent {
-            val matrix = shadowColorMatrix(color)
-            val filter = ColorFilter.colorMatrix(matrix)
-            val paint = Paint().apply {
-                colorFilter = filter
-            }
-            drawIntoCanvas { canvas ->
-                // Paint content again with shadow color
-                canvas.saveLayer(Rect(0f, 0f, size.width, size.height), paint)
-                drawContent()
-                canvas.restore()
+    val contentLayer = rememberGraphicsLayer()
+    val shadowLayer = rememberGraphicsLayer()
+    val shadowFilter = remember(color) { ColorFilter.colorMatrix(shadowColorMatrix(color)) }
+    val shadowBlur = remember(blurs, blurRadiusPx) { if (blurs) BlurEffect(blurRadiusPx, blurRadiusPx, TileMode.Decal) else null }
+
+    // `content(modifier:)` copies the context: the caller's must keep its own modifier
+    val contentContext = context.content(modifier = context.modifier.drawWithContent {
+        contentLayer.record {
+            this@drawWithContent.drawContent()
+        }
+        shadowLayer.record(size = IntSize(size.width.toInt() + spreadPx * 2, size.height.toInt() + spreadPx * 2)) {
+            translate(left = spreadPx.toFloat(), top = spreadPx.toFloat()) {
+                drawLayer(contentLayer)
             }
         }
-        .blur(radius = blurRadius, BlurredEdgeTreatment.Unbounded)
-        .padding(all = blurRadius) // Pad to prevent clipping blur
-    )
-
-    Layout(modifier = context.modifier, content = {
-        content(contentContext) // Render normally
-        content(shadowContext) // Render as shadow
-    }) { measurables, constraints ->
-        // Allow shadow to extend beyond bounds without affecting layout
-        val contentPlaceable = measurables[0].measure(constraints)
-        val shadowPlaceable = measurables[1].measure(Constraints(maxWidth = contentPlaceable.width + blurRadiusPx * 2, maxHeight = contentPlaceable.height + blurRadiusPx * 2))
-        layout(width = contentPlaceable.width, height = contentPlaceable.height) {
-            shadowPlaceable.placeRelative(x = offsetXPx - blurRadiusPx, y = offsetYPx - blurRadiusPx)
-            contentPlaceable.placeRelative(x = 0, y = 0)
+        shadowLayer.colorFilter = shadowFilter
+        shadowLayer.renderEffect = shadowBlur
+        translate(left = offsetXPx - spreadPx, top = offsetYPx - spreadPx) {
+            drawLayer(shadowLayer)
         }
-    }
+        drawLayer(contentLayer)
+    })
+    content(contentContext)
 }
 
 /// Return a color matrix with which to paint our content as a shadow of the given color.

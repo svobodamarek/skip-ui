@@ -35,9 +35,61 @@ import androidx.compose.ui.Modifier
 /// expansion to match its content. Note that this generally only affects final layout when an expanding child is in a
 /// container that is itself in a container, and it has to share space with other members of the parent container.
 @Composable public func ComposeFlexibleContainer(axis: Axis? = nil, eraseAxis: Bool = false, scrollAxes: Axis.Set = [], modifier: Modifier = Modifier, fixedWidth: Bool = false, flexibleWidthIdeal: Float? = nil, flexibleWidthMin: Float? = nil, flexibleWidthMax: Float? = nil, fixedHeight: Bool = false, flexibleHeightIdeal: Float? = nil, flexibleHeightMin: Float? = nil, flexibleHeightMax: Float? = nil, then: Modifier = Modifier, content: @Composable (Modifier) -> Void) {
+    // Where this container sits in its row or screen, and what the content of the container
+    // that sat there before asked for. A container that starts from that is composed once
+    // rather than twice: see FlexibleSite in FlexiblePropagation.kt
+    let enclosingSite = EnvironmentValues.shared._flexibleSite
+    let site = remember {
+        flexibleChildSite(enclosingSite, flexibleShape(axis == .vertical ? 2 : (axis == .horizontal ? 1 : 0), eraseAxis, scrollAxes.rawValue != 0, fixedWidth, flexibleWidthIdeal, flexibleWidthMin, flexibleWidthMax, fixedHeight, flexibleHeightIdeal, flexibleHeightMin, flexibleHeightMax))
+    }
+    let predicted = remember { FlexiblePredictions.get(site.hash) }
+
     // Use remembered flexible values to recompose on change
-    let contentFlexibleWidthMax = remember { mutableStateOf(flexibleWidthMax) }
-    let contentFlexibleHeightMax = remember { mutableStateOf(flexibleHeightMax) }
+    let contentFlexibleWidthMax = remember { mutableStateOf(flexibleMergedMax(flexibleWidthMax, predicted?.width)) }
+    let contentFlexibleHeightMax = remember { mutableStateOf(flexibleMergedMax(flexibleHeightMax, predicted?.height)) }
+
+    // What each axis asks of the enclosing container, told to it as soon as the content says
+    // what it needs rather than one container per frame: see FlexiblePropagation.kt
+    let widthPropagation = remember { FlexiblePropagation() }
+    let heightPropagation = remember { FlexiblePropagation() }
+    // A prediction holds until the first composition has been applied, and is checked then.
+    // Not at the end of this function: the rows of a list are composed ahead in pauses, and a
+    // pause leaves content to be composed later that has not asked for anything yet.
+    let isUnconfirmed = !widthPropagation.composed
+    let predictsWidth = isUnconfirmed && !fixedWidth && flexibleExpansionRank(predicted?.width) > flexibleExpansionRank(flexibleWidthMax)
+    let predictsHeight = isUnconfirmed && !fixedHeight && flexibleExpansionRank(predicted?.height) > flexibleExpansionRank(flexibleHeightMax)
+    let isFirstRun = !widthPropagation.started
+    widthPropagation.started = true
+    widthPropagation.predicting = predictsWidth
+    heightPropagation.predicting = predictsHeight
+    let enclosingLayoutScrollAxes = EnvironmentValues.shared._layoutScrollAxes
+    widthPropagation.fixed = fixedWidth
+    widthPropagation.ideal = flexibleWidthIdeal
+    widthPropagation.min = flexibleWidthMin
+    widthPropagation.max = flexibleWidthMax
+    widthPropagation.inScrollAxis = enclosingLayoutScrollAxes.contains(Axis.Set.horizontal)
+    widthPropagation.parent = EnvironmentValues.shared._flexibleWidth
+    // With a prediction, only what the content really asks for is passed on: it starts empty
+    if predictsWidth {
+        if isFirstRun {
+            widthPropagation.pending = flexibleWidthMax
+        }
+    } else {
+        widthPropagation.pending = flexibleMergedMax(widthPropagation.pending, contentFlexibleWidthMax.value)
+    }
+    heightPropagation.fixed = fixedHeight
+    heightPropagation.ideal = flexibleHeightIdeal
+    heightPropagation.min = flexibleHeightMin
+    heightPropagation.max = flexibleHeightMax
+    heightPropagation.inScrollAxis = enclosingLayoutScrollAxes.contains(Axis.Set.vertical)
+    heightPropagation.parent = EnvironmentValues.shared._flexibleHeight
+    if predictsHeight {
+        if isFirstRun {
+            heightPropagation.pending = flexibleHeightMax
+        }
+    } else {
+        heightPropagation.pending = flexibleMergedMax(heightPropagation.pending, contentFlexibleHeightMax.value)
+    }
 
     // Provider values participate in Compose observation. Replacing these
     // callbacks on every container recomposition invalidates descendants even
@@ -47,15 +99,11 @@ import androidx.compose.ui.Modifier
         { ideal, min, max in
             var defaultModifier: Modifier = Modifier
             if max?.isFlexibleExpanding == true {
-                if max == Float.flexibleFill {
-                    SideEffect { contentFlexibleWidthMax.value = Float.flexibleFill }
-                } else if contentFlexibleWidthMax.value != Float.flexibleFill {
-                    // max must be flexibleSpace or flexibleUnknownWithSpace
-                    SideEffect { contentFlexibleWidthMax.value = Float.flexibleUnknownWithSpace }
-                }
+                // max is flexibleFill, or flexibleSpace or flexibleUnknownWithSpace
+                widthPropagation.note(state: contentFlexibleWidthMax, proposed: max == Float.flexibleFill ? Float.flexibleFill : Float.flexibleUnknownWithSpace)
                 defaultModifier = Modifier.fillMaxWidth()
-            } else if max != nil && contentFlexibleWidthMax.value == nil {
-                SideEffect { contentFlexibleWidthMax.value = Float.flexibleUnknownNonExpanding }
+            } else if max != nil && widthPropagation.isUnset(state: contentFlexibleWidthMax) {
+                widthPropagation.note(state: contentFlexibleWidthMax, proposed: Float.flexibleUnknownNonExpanding)
             }
             return EnvironmentValues.shared._flexibleWidthModifier?(ideal, min, max)
                 ?? defaultModifier.applyNonExpandingFlexibleWidth(ideal: ideal, min: min, max: max)
@@ -65,15 +113,11 @@ import androidx.compose.ui.Modifier
         { ideal, min, max in
             var defaultModifier: Modifier = Modifier
             if max?.isFlexibleExpanding == true {
-                if max == Float.flexibleFill {
-                    SideEffect { contentFlexibleHeightMax.value = Float.flexibleFill }
-                } else if contentFlexibleHeightMax.value != Float.flexibleFill {
-                    // max must be flexibleSpace or flexibleUnknownWithSpace
-                    SideEffect { contentFlexibleHeightMax.value = Float.flexibleUnknownWithSpace }
-                }
+                // max is flexibleFill, or flexibleSpace or flexibleUnknownWithSpace
+                heightPropagation.note(state: contentFlexibleHeightMax, proposed: max == Float.flexibleFill ? Float.flexibleFill : Float.flexibleUnknownWithSpace)
                 defaultModifier = Modifier.fillMaxHeight()
-            } else if max != nil && contentFlexibleHeightMax.value == nil {
-                SideEffect { contentFlexibleHeightMax.value = Float.flexibleUnknownNonExpanding }
+            } else if max != nil && heightPropagation.isUnset(state: contentFlexibleHeightMax) {
+                heightPropagation.note(state: contentFlexibleHeightMax, proposed: Float.flexibleUnknownNonExpanding)
             }
             return EnvironmentValues.shared._flexibleHeightModifier?(ideal, min, max)
                 ?? defaultModifier.applyNonExpandingFlexibleHeight(ideal: ideal, min: min, max: max)
@@ -88,6 +132,9 @@ import androidx.compose.ui.Modifier
         totalLayoutScrollAxes.remove(Axis.Set.horizontal)
     }
     if !fixedWidth {
+        // A modifier made from a prediction is not something to tell the enclosing container:
+        // it is told what this container asks for by itself, then what the content asks for
+        FlexiblePredictions.peeking = predictsWidth
         if flexibleWidthMax?.isFlexibleExpanding != true && contentFlexibleWidthMax.value?.isFlexibleExpanding == true && inheritedLayoutScrollAxes.contains(Axis.Set.horizontal) {
             // We must use IntrinsicSize.Max for fills in a scroll direction because Compose's fillMax modifiers
             // have no effect in the scroll direction. Flexible values can influence intrinsic measurement
@@ -100,11 +147,16 @@ import androidx.compose.ui.Modifier
                 modifier = modifier.flexibleWidth(ideal: flexibleWidthIdeal, min: flexibleWidthMin, max: max)
             }
         }
+        FlexiblePredictions.peeking = false
+        if predictsWidth {
+            widthPropagation.announce()
+        }
     }
     if fixedHeight || flexibleHeightMax?.isFlexibleNonExpandingMax == true || flexibleHeightMin?.isFlexibleNonExpandingMin == true || axis == .horizontal {
         totalLayoutScrollAxes.remove(Axis.Set.vertical)
     }
     if !fixedHeight {
+        FlexiblePredictions.peeking = predictsHeight
         if flexibleHeightMax?.isFlexibleExpanding != true && contentFlexibleHeightMax.value?.isFlexibleExpanding == true && inheritedLayoutScrollAxes.contains(Axis.Set.vertical) {
             // We must use IntrinsicSize.Max for fills in a scroll direction because Compose's fillMax modifiers
             // have no effect in the scroll direction. Flexible values can influence intrinsic measurement
@@ -116,6 +168,10 @@ import androidx.compose.ui.Modifier
             if flexibleHeightIdeal != nil || flexibleHeightMin != nil || max != nil {
                 modifier = modifier.flexibleHeight(ideal: flexibleHeightIdeal, min: flexibleHeightMin, max: max)
             }
+        }
+        FlexiblePredictions.peeking = false
+        if predictsHeight {
+            heightPropagation.announce()
         }
     }
 
@@ -147,10 +203,34 @@ import androidx.compose.ui.Modifier
         // can cause it to recompose and recalculate its own modifier. We must use `SideEffect` or the recomposition never happens
         $0.set_flexibleWidth(provideFlexibleWidth)
         $0.set_flexibleHeight(provideFlexibleHeight)
+        $0.set_flexibleSite(site)
         return ComposeResult.ok
     } in: {
         // Render the container content with the above environment setup
         content(modifier)
+    }
+
+    if isUnconfirmed {
+        // Runs when the composition is applied: all of the content has been composed by then,
+        // also what a pause left for later.
+        SideEffect {
+            if !widthPropagation.composed {
+                widthPropagation.composed = true
+                widthPropagation.predicting = false
+                heightPropagation.predicting = false
+                // What the content asked for. A prediction that said something else is
+                // corrected, and the container composed again as it would have been without one.
+                let learnedWidth = widthPropagation.pending
+                let learnedHeight = heightPropagation.pending
+                if predictsWidth && learnedWidth != contentFlexibleWidthMax.value {
+                    contentFlexibleWidthMax.value = learnedWidth
+                }
+                if predictsHeight && learnedHeight != contentFlexibleHeightMax.value {
+                    contentFlexibleHeightMax.value = learnedHeight
+                }
+                FlexiblePredictions.put(site.hash, learnedWidth, learnedHeight)
+            }
+        }
     }
 }
 #endif

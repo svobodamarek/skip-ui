@@ -50,6 +50,7 @@ public struct LazyVStack : View, Renderable {
 
     #if SKIP
     @Composable override func Render(context: ComposeContext) {
+        LogWatchScope(what: "lazy stack")
         // Let any parent scroll view know about our builtin scrolling. If there is a parent scroll
         // view that didn't already know, abort and wait for recompose to avoid fatal nested scroll error
         PreferenceValues.shared.contribute(context: context, key: BuiltinScrollAxisSetPreferenceKey.self, value: Axis.Set.vertical)
@@ -69,9 +70,25 @@ public struct LazyVStack : View, Renderable {
         let renderables = content.EvaluateLazyItems(level: 0, context: context)
         let itemCollector = remember { mutableStateOf(LazyItemCollector()) }
         ComposeContainer(axis: .vertical, scrollAxes: scrollAxes, modifier: context.modifier, fillWidth: true) { modifier in
+            // Every item is built alike: a container in a new item starts from what the one at its
+            // place in the item before learned (FlexibleSite in FlexiblePropagation.kt)
+            EnvironmentValues.shared._flexibleSite?.itemRoots = true
+            LogWatchScope(what: "lazy stack container content")
             IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier) { _, safeAreaEdges in
+                LogWatchScope(what: "lazy stack safe area content")
                 // Integrate with our scroll-to-top and ScrollViewReader
-                let listState = rememberLazyListState(initialFirstVisibleItemIndex = isSearchable ? 1 : 0)
+                // Rows stay composed behind the viewport and are prepared ahead of it: see LazyCacheWindow.kt
+                // `defaultScrollAnchor(.bottom)`: the list starts at its end. Started at its first
+                // row it composed a screen of its oldest rows, showed them for a moment, and
+                // composed the newest ones only when it was scrolled to the end afterwards. An
+                // index past the last row is brought back to it by the first measure, which
+                // then fills the viewport upward from there.
+                let startsAtEnd = EnvironmentValues.shared._defaultScrollAnchorIsBottom
+                let listState = rememberCachingLazyListState(initialFirstVisibleItemIndex = startsAtEnd ? 1000000000 : (isSearchable ? 1 : 0))
+                if startsAtEnd {
+                    // A list that was composed empty: see positionEmptyListAtEnd in LazyCacheWindow.kt
+                    positionEmptyListAtEnd(listState)
+                }
                 let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(listState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
                 let coroutineScope = rememberCoroutineScope()
                 PreferenceValues.shared.contribute(context: context, key: ScrollToTopPreferenceKey.self, value: ScrollToTopAction(key: listState) {
@@ -96,20 +113,42 @@ public struct LazyVStack : View, Renderable {
                     PreferenceValues.shared.contribute(context: context, key: TabBarPreferenceKey.self, value: ToolbarBarPreferences(scrollableState: listState))
                 }
 
-                // Observe scroll position changes and contribute them via preferences
-                let scrollPositionState = remember { mutableStateOf<ScrollPositionState?>(nil) }
-                let currentItemCollector = rememberUpdatedState(itemCollector.value)
-                LaunchedEffect(listState) {
-                    snapshotFlow { listState.firstVisibleItemIndex }
-                    .distinctUntilChanged()
-                    .collect { index in
-                        let id = currentItemCollector.value.id(for: index)
-                        scrollPositionState.value = ScrollPositionState(id: id)
+                // `defaultScrollAnchor(.bottom)`: start at the end and stay there. The list keeps
+                // its first visible row in place, so content that grows below it, a new last row
+                // or a viewport the keyboard shortens would otherwise push the end out of sight.
+                // A change with the first visible row unmoved is such a change, not a scroll.
+                if EnvironmentValues.shared._defaultScrollAnchorIsBottom {
+                    LaunchedEffect(listState) {
+                        var wasAtEnd = true
+                        var restingIndex = -1
+                        var restingOffset = -1
+                        snapshotFlow {
+                            listOf(listState.layoutInfo.totalItemsCount, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.canScrollForward ? 1 : 0, listState.isScrollInProgress ? 1 : 0, listState.layoutInfo.viewportEndOffset)
+                        }
+                        .distinctUntilChanged()
+                        .collect { state in
+                            let count = state[0]
+                            let canScrollForward = state[3] == 1
+                            let isScrolling = state[4] == 1
+                            if !isScrolling {
+                                let isUnmoved = restingIndex < 0 || (state[1] == restingIndex && state[2] == restingOffset)
+                                if canScrollForward && wasAtEnd && isUnmoved && count > 0 {
+                                    listState.scrollToItem(count - 1, 1000000)
+                                } else {
+                                    wasAtEnd = !canScrollForward
+                                }
+                                restingIndex = listState.firstVisibleItemIndex
+                                restingOffset = listState.firstVisibleItemScrollOffset
+                            }
+                        }
                     }
                 }
-                if let scrollPosition = scrollPositionState.value {
-                    PreferenceValues.shared.contribute(context: context, key: ScrollPositionPreferenceKey.self, value: scrollPosition)
-                }
+
+                // Observe scroll position changes and contribute them via preferences
+                // In a composable of its own: the first visible index changes all the
+                // time while scrolling, and a read here would compose this container and
+                // every visible row again for each row scrolled (upstream skip-ui 4ac6fcc).
+                ContributeScrollPosition(context: context, scrollState: listState, itemCollector: itemCollector.value) { listState.firstVisibleItemIndex }
 
                 EnvironmentValues.shared.setValues {
                     $0.set_scrollTargetBehavior(nil)
@@ -124,6 +163,7 @@ public struct LazyVStack : View, Renderable {
                         $0.set_contentPadding(EdgeInsets())
                         return ComposeResult.ok
                     } in: {
+                    LogWatchScope(what: "lazy stack column")
                     LazyColumn(state: listState, modifier: Modifier.fillMaxWidth(), verticalArrangement: columnArrangement, horizontalAlignment: columnAlignment, contentPadding: contentPadding, userScrollEnabled: isScrollEnabled, flingBehavior: flingBehavior) {
                         itemCollector.value.initialize(
                             startItemIndex: isSearchable ? 1 : 0,
@@ -134,7 +174,7 @@ public struct LazyVStack : View, Renderable {
                             },
                             indexedItems: { range, identifier, _, _, _, _, factory in
                                 let count = range.endExclusive - range.start
-                                let key: ((Int) -> String)? = identifier == nil ? nil : { composeBundleString(for: identifier!($0 + range.start)) }
+                                let key: ((Int) -> String)? = identifier == nil ? nil : { lazyItemKey(identifier!, $0 + range.start) }
                                 items(count: count, key: key) { index in
                                     let scopedContext = context.content(scope: self)
                                     factory(index + range.start, scopedContext).Render(context: scopedContext)

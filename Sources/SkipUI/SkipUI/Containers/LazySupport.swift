@@ -207,21 +207,47 @@ public final class LazyItemCollector {
 
     /// Return the list index for the given item ID, or nil.
     func index(for id: Any) -> Int? {
+        // Single items first: a marker after a long run of rows (the end of a conversation,
+        // which is scrolled to whenever a row is added) is found without asking for the
+        // identifier of any row of the run.
+        var singleIndex = startItemIndex
+        for content in self.content {
+            switch content {
+            case .items(let start, let count, let idMap, _):
+                if count == 1, let idMap, !isLazyKeyed(idMap), idMap(start) == id {
+                    return singleIndex
+                }
+                singleIndex += count
+            case .objectItems(let objects, _, _): singleIndex += objects.count
+            case .objectBindingItems(let binding, _, _): singleIndex += binding.wrappedValue.count
+            case .sectionHeader(let count): singleIndex += count
+            case .sectionFooter(let count): singleIndex += count
+            }
+        }
         var index = startItemIndex
         for content in self.content {
             switch content {
             case .items(let start, let count, let idMap, _):
-                for i in start..<(start + count) {
-                    let itemID: Any?
-                    if let idMap {
-                        itemID = idMap(i)
-                    } else {
-                        itemID = i
+                // A bridged ForEach gives its keys in blocks: see lazyKeyedOffset
+                let keyedOffset: Int? = idMap == nil ? nil : lazyKeyedOffset(idMap!, start, count, id)
+                if let keyedOffset {
+                    if keyedOffset >= 0 {
+                        return index + keyedOffset
                     }
-                    if itemID == id {
-                        return index
+                    index += count
+                } else {
+                    for i in start..<(start + count) {
+                        let itemID: Any?
+                        if let idMap {
+                            itemID = idMap(i)
+                        } else {
+                            itemID = i
+                        }
+                        if itemID == id {
+                            return index
+                        }
+                        index += 1
                     }
-                    index += 1
                 }
             case .objectItems(let objects, let idMap, _):
                 for object in objects {

@@ -123,6 +123,9 @@ public final class List : View, Renderable {
         var ignoresSafeAreaEdges: Edge.Set = [.top, .bottom]
         ignoresSafeAreaEdges.formIntersection(safeArea?.absoluteSystemBarEdges ?? [])
         ComposeContainer(scrollAxes: .vertical, modifier: context.modifier, fillWidth: true, fillHeight: true, then: Modifier.background(BackgroundColor(styling: styling, isItem: false))) { modifier in
+            // Every item is built alike: a container in a new item starts from what the one at its
+            // place in the item before learned (FlexibleSite in FlexiblePropagation.kt)
+            EnvironmentValues.shared._flexibleSite?.itemRoots = true
             IgnoresSafeAreaLayout(expandInto: ignoresSafeAreaEdges, checkEdges: [.bottom], modifier: modifier) { safeAreaExpansion, safeAreaEdges in
                 var containerModifier: Modifier
                 let refreshing = remember { mutableStateOf(false) }
@@ -183,7 +186,8 @@ public final class List : View, Renderable {
         // Remember the factory because we use it in the remembered reorderable state
         let itemCollector = remember { mutableStateOf(LazyItemCollector()) }
         let moveTrigger = remember { mutableStateOf(0) }
-        let listState = rememberLazyListState(initialFirstVisibleItemIndex = isSearchable && arguments.headerSafeAreaHeight.value <= 0 ? 1 : 0)
+        // Rows stay composed behind the viewport and are prepared ahead of it: see LazyCacheWindow.kt
+        let listState = rememberCachingLazyListState(initialFirstVisibleItemIndex = isSearchable && arguments.headerSafeAreaHeight.value <= 0 ? 1 : 0)
         let reorderableState = rememberReorderableLazyListState(listState: listState, onMove: { from, to in
             // Trigger recompose on move, but don't read the trigger state until we're inside the list content to limit its scope
             itemCollector.value.move(from: from.index, to: to.index, trigger: { moveTrigger.value = $0 })
@@ -271,7 +275,7 @@ public final class List : View, Renderable {
                 },
                 indexedItems: { range, identifier, offset, onDelete, onMove, level, factory in
                     let count = range.endExclusive - range.start
-                    let key: ((Int) -> String)? = identifier == nil ? nil : { composeBundleString(for: identifier!(range.start + itemCollector.value.remapIndex($0, from: offset))) }
+                    let key: ((Int) -> String)? = identifier == nil ? nil : { lazyItemKey(identifier!, range.start + itemCollector.value.remapIndex($0, from: offset)) }
                     items(count: count, key: key) { index in
                         let keyValue = key?(index) // Key closure already remaps index
                         let index = itemCollector.value.remapIndex(index, from: offset)
@@ -907,24 +911,30 @@ final class ListItemModifier: RenderModifier {
 final class BadgeModifier: RenderModifier {
     let badge: Text?
     let prominence: BadgeProminence?
+    /// A tab's count, read by the tab bar where it draws the badge
+    /// (`badge(bridgedLiveCount:)`).
+    let liveCount: (() -> Int)?
 
-    init(badge: Text? = nil, prominence: BadgeProminence? = nil) {
+    init(badge: Text? = nil, prominence: BadgeProminence? = nil, liveCount: (() -> Int)? = nil) {
         self.badge = badge
         self.prominence = prominence
+        self.liveCount = liveCount
         super.init()
     }
 
     static func combined(for renderable: Renderable) -> BadgeModifier {
         var badge: Text? = nil
         var prominence: BadgeProminence? = nil
+        var liveCount: (() -> Int)? = nil
         renderable.forEachModifier {
             if let badgeModifier = $0 as? BadgeModifier {
                 badge = badge ?? badgeModifier.badge
                 prominence = prominence ?? badgeModifier.prominence
+                liveCount = liveCount ?? badgeModifier.liveCount
             }
             return nil
         }
-        return BadgeModifier(badge: badge, prominence: prominence)
+        return BadgeModifier(badge: badge, prominence: prominence, liveCount: liveCount)
     }
 }
 #endif
