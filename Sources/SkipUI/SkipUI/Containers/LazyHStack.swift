@@ -72,7 +72,7 @@ public struct LazyHStack : View, Renderable {
             let listState = rememberLazyListState()
             let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(listState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
             let coroutineScope = rememberCoroutineScope()
-            let scrollToID = ScrollToIDAction(key: listState) { id in
+            let scrollToID = ScrollToIDAction(key: listState) { id, _ in
                 if let itemIndex = itemCollector.value.index(for: id) {
                     coroutineScope.launch {
                         if Animation.isInWithAnimation {

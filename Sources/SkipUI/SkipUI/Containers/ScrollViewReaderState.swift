@@ -4,18 +4,23 @@
 /// Imperative proxy lifetime, owned by one mounted ScrollViewReader. This is
 /// deliberately not snapshot state: commands must not invalidate composition.
 final class ScrollViewReaderState {
+    private struct Request {
+        let id: Any
+        let anchor: UnitPoint?
+    }
+
     private var active = true
     private var action: ScrollToIDAction?
-    private var pendingID: Any?
+    private var pending: Request?
 
-    func scrollTo(_ id: Any) {
+    func scrollTo(_ id: Any, anchor: UnitPoint? = nil) {
         guard active else { return }
         guard let action else {
             // Before lazy registration, only the latest request is meaningful.
-            pendingID = id
+            pending = Request(id: id, anchor: anchor)
             return
         }
-        action.action(id)
+        action.action(id, anchor)
     }
 
     func update(_ action: ScrollToIDAction) {
@@ -25,16 +30,16 @@ final class ScrollViewReaderState {
             return
         }
         self.action = action
-        if let id = pendingID {
-            pendingID = nil
-            action.action(id)
+        if let request = pending {
+            pending = nil
+            action.action(request.id, request.anchor)
         }
     }
 
     func retire() {
         active = false
         action = nil
-        pendingID = nil
+        pending = nil
     }
 }
 #endif

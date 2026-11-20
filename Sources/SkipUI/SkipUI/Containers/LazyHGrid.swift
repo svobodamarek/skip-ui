@@ -76,7 +76,7 @@ public struct LazyHGrid: View, Renderable {
             let gridState = rememberLazyGridState()
             let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(gridState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
             let coroutineScope = rememberCoroutineScope()
-            let scrollToID = ScrollToIDAction(key: gridState) { id in
+            let scrollToID = ScrollToIDAction(key: gridState) { id, _ in
                 if let itemIndex = itemCollector.value.index(for: id) {
                     coroutineScope.launch {
                         if Animation.isInWithAnimation {

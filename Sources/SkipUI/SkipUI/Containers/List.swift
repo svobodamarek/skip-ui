@@ -205,7 +205,7 @@ public final class List : View, Renderable {
                 reorderableState.listState.animateScrollToItem(0)
             }
         })
-        let scrollToID = ScrollToIDAction(key: reorderableState.listState) { id in
+        let scrollToID = ScrollToIDAction(key: reorderableState.listState) { id, _ in
             if let itemIndex = itemCollector.value.index(for: id) {
                 coroutineScope.launch {
                     if Animation.isInWithAnimation {

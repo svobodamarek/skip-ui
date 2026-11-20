@@ -89,7 +89,7 @@ public struct LazyVGrid: View, Renderable {
                         gridState.animateScrollToItem(0)
                     }
                 })
-                let scrollToID = ScrollToIDAction(key: gridState) { id in
+                let scrollToID = ScrollToIDAction(key: gridState) { id, _ in
                     if let itemIndex = itemCollector.value.index(for: id) {
                         coroutineScope.launch {
                             if Animation.isInWithAnimation {

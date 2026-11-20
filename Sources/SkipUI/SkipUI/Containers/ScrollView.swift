@@ -165,13 +165,12 @@ public struct ScrollView : View, Renderable {
 // SKIP @bridge
 public struct ScrollViewProxy {
     #if SKIP
-    let scrollToID: (Any) -> Void
+    let scrollToID: (Any, UnitPoint?) -> Void
     #endif
 
     public func scrollTo(_ id: Any, anchor: UnitPoint? = nil) {
         #if SKIP
-        // Warning: anchor is currently ignored
-        scrollToID(id)
+        scrollToID(id, anchor)
         #endif
     }
 
@@ -209,7 +208,7 @@ public struct ScrollViewReader : View, Renderable {
         // A proxy can be captured by an initial task before lazy content has
         // registered. Dispatch through this reader's live, bounded state rather
         // than retaining its first (empty) preference action.
-        let scrollProxy = ScrollViewProxy(scrollToID: { id in reader.scrollTo(id) })
+        let scrollProxy = ScrollViewProxy(scrollToID: { id, anchor in reader.scrollTo(id, anchor: anchor) })
         PreferenceValues.shared.collectPreferences([scrollToIDCollector]) {
             content(scrollProxy).Compose(context)
         }
@@ -242,7 +241,7 @@ struct ScrollToTopAction : Equatable {
 }
 
 struct ScrollToIDPreferenceKey: PreferenceKey {
-    static let defaultValue = ScrollToIDAction(key: nil, action: { _ in })
+    static let defaultValue = ScrollToIDAction(key: nil, action: { _, _ in })
 
     static func reduce(value: inout ScrollToIDAction, nextValue: () -> ScrollToIDAction) {
         value = nextValue()
@@ -253,7 +252,7 @@ struct ScrollToIDAction : Equatable {
     // Key the action on the listState/gridState/etc that performs the scrolling, so that on
     // recompose when the remembered state might change, the preference action is updated
     let key: Any?
-    let action: (Any) -> Void
+    let action: (Any, UnitPoint?) -> Void
 
     static func ==(lhs: ScrollToIDAction, rhs: ScrollToIDAction) -> Bool {
         return lhs.key == rhs.key

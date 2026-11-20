@@ -4,6 +4,8 @@
 #if SKIP
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -96,14 +99,32 @@ public struct LazyVStack : View, Renderable {
                         listState.animateScrollToItem(0)
                     }
                 })
-                let scrollToID = ScrollToIDAction(key: listState) { id in
-                    if let itemIndex = itemCollector.value.index(for: id) {
-                        coroutineScope.launch {
-                            if Animation.isInWithAnimation {
+                let targetScroll = remember { mutableStateOf<Job?>(nil) }
+                let scrollToID = ScrollToIDAction(key: listState) { id, anchor in
+                    guard let itemIndex = itemCollector.value.index(for: id) else { return }
+                    let animated = Animation.isInWithAnimation
+                    let fraction = anchor?.y
+                    targetScroll.value?.cancel()
+                    targetScroll.value = coroutineScope.launch {
+                        if fraction == nil || listState.layoutInfo.visibleItemsInfo.none({ $0.index == itemIndex }) {
+                            if animated {
                                 listState.animateScrollToItem(itemIndex)
                             } else {
                                 listState.scrollToItem(itemIndex)
                             }
+                        }
+                        let info = listState.layoutInfo
+                        guard let fraction, fraction.isFinite,
+                              let item = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
+                        // The target can have a variable height, including a day header.
+                        // Measure it after the jump and place it within the actual viewport.
+                        let remaining = info.viewportEndOffset - info.viewportStartOffset - item.size
+                        let offset = Double(info.viewportStartOffset) + Double(remaining) * fraction
+                        let delta = Float(Double(item.offset) - offset)
+                        if animated {
+                            listState.animateScrollBy(delta)
+                        } else {
+                            listState.scrollBy(delta)
                         }
                     }
                 }

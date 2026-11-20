@@ -5,8 +5,10 @@ import SwiftUI
 import XCTest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import kotlin.math.abs
 
 final class LazyScrollTargetTests: SkipUITestCase {
     // SKIP INSERT: @get:org.junit.Rule val composeRule = createComposeRule()
@@ -48,22 +50,37 @@ final class LazyScrollTargetTests: SkipUITestCase {
         composeRule.onNodeWithText("Row 29").assertIsDisplayed()
     }
 
+    func testVerticalAnchorPositionsMeasuredRow() {
+        composeRule.setContent { fixture(tailInside: true).Compose() }
+        composeRule.onNodeWithText("Center row").performClick()
+        let viewport = composeRule.onNodeWithTag("scroll-viewport").fetchSemanticsNode().boundsInRoot
+        let centered = composeRule.onNodeWithTag("anchor-row-14").fetchSemanticsNode().boundsInRoot
+        XCTAssertTrue(abs(centered.center.y - viewport.center.y) <= Float(1), "Centered row: \(centered) in \(viewport)")
+
+        composeRule.onNodeWithText("Move row to bottom").performClick()
+        let bottom = composeRule.onNodeWithTag("anchor-row-14").fetchSemanticsNode().boundsInRoot
+        XCTAssertTrue(abs(bottom.bottom - viewport.bottom) <= Float(1), "Bottom row: \(bottom) in \(viewport)")
+    }
+
     func testPendingRequestIsLatestOnlyAndRetiredReaderCannotResumeIt() {
         let reader = ScrollViewReaderState()
         var received: [String] = []
         reader.scrollTo("superseded")
-        reader.scrollTo("latest")
-        reader.update(ScrollToIDAction(key: nil, action: { _ in received.append("invalid") }))
+        reader.scrollTo("latest", anchor: UnitPoint.center)
+        reader.update(ScrollToIDAction(key: nil, action: { _, _ in received.append("invalid") }))
         XCTAssertTrue(received.isEmpty)
-        reader.update(ScrollToIDAction(key: "first-list", action: { id in received.append("first:" + (id as! String)) }))
+        reader.update(ScrollToIDAction(key: "first-list", action: { id, anchor in
+            received.append("first:" + (id as! String))
+            XCTAssertEqual(anchor, UnitPoint.center)
+        }))
         XCTAssertEqual(received, ["first:latest"])
-        reader.update(ScrollToIDAction(key: "replacement-list", action: { id in received.append("replacement:" + (id as! String)) }))
+        reader.update(ScrollToIDAction(key: "replacement-list", action: { id, _ in received.append("replacement:" + (id as! String)) }))
         reader.scrollTo("current")
         XCTAssertEqual(received, ["first:latest", "replacement:current"])
-        reader.update(ScrollToIDAction(key: nil, action: { _ in received.append("invalid") }))
+        reader.update(ScrollToIDAction(key: nil, action: { _, _ in received.append("invalid") }))
         reader.scrollTo("discarded")
         reader.retire()
-        reader.update(ScrollToIDAction(key: "late-list", action: { _ in received.append("resurrected") }))
+        reader.update(ScrollToIDAction(key: "late-list", action: { _, _ in received.append("resurrected") }))
         reader.scrollTo("stale-proxy")
         XCTAssertEqual(received, ["first:latest", "replacement:current"])
     }
@@ -73,18 +90,26 @@ final class LazyScrollTargetTests: SkipUITestCase {
         ScrollViewReader { proxy in
             captured?(proxy)
             return VStack {
-                Button("Latest") { proxy.scrollTo("tail", anchor: .bottom) }
+                HStack {
+                    Button("Latest") { proxy.scrollTo("tail", anchor: .bottom) }
+                    Button("Center row") { proxy.scrollTo(14, anchor: .center) }
+                    Button("Move row to bottom") { proxy.scrollTo(14, anchor: .bottom) }
+                }
                 ScrollView {
                     VStack(spacing: 0) {
                         LazyVStack(spacing: 2) {
                             ForEach(0..<30, id: \.self) { index in
-                                Text("Row \(index)").frame(height: 40).id(index)
+                                Text("Row \(index)")
+                                    .frame(height: Double(index == 14 ? 68 : 40))
+                                    .accessibilityIdentifier("anchor-row-\(index)")
+                                    .id(index)
                             }
                             if tailInside { Color.clear.frame(height: 1).id("tail") }
                         }
                         if !tailInside { Color.clear.frame(height: 1).id("tail") }
                     }
                 }.frame(width: 320, height: 220)
+                    .accessibilityIdentifier("scroll-viewport")
                     .task { if scrollOnMount { proxy.scrollTo("tail", anchor: .bottom) } }
             }
         }
