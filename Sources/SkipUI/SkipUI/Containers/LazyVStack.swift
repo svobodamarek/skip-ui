@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 #elseif canImport(CoreGraphics)
 import struct CoreGraphics.CGFloat
 #endif
@@ -111,12 +113,24 @@ public struct LazyVStack : View, Renderable {
                                 listState.scrollToItem(itemIndex)
                             }
                         }
-                        let info = listState.layoutInfo
+                        var info = listState.layoutInfo
                         guard let fraction, fraction.isFinite,
-                              let item = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
-                        // The target can have a variable height, including a day header.
-                        // Measure it after the jump and place it within the actual viewport.
-                        let remaining = info.viewportEndOffset - info.viewportStartOffset - item.size
+                              var item = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
+                        // A newly composed row can briefly measure taller than the viewport.
+                        // Keep the row visible while its height settles before moving into it.
+                        if item.size > info.viewportEndOffset - info.viewportStartOffset {
+                            let provisionalSize = item.size
+                            _ = withTimeoutOrNull(250) {
+                                snapshotFlow { listState.layoutInfo }.first { next in
+                                    next.visibleItemsInfo.firstOrNull({ $0.index == itemIndex })?.size != provisionalSize
+                                }
+                            }
+                            guard !listState.isScrollInProgress, itemCollector.value.index(for: id) == itemIndex else { return }
+                            info = listState.layoutInfo
+                            guard let measured = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
+                            item = measured
+                        }
+                        let remaining = max(0, info.viewportEndOffset - info.viewportStartOffset - item.size)
                         let offset = Double(info.viewportStartOffset) + Double(remaining) * fraction
                         let scrollOffset = Int((-offset).rounded())
                         if animated {

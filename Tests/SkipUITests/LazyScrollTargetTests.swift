@@ -3,8 +3,14 @@
 #if SKIP
 import SwiftUI
 import XCTest
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -62,6 +68,20 @@ final class LazyScrollTargetTests: SkipUITestCase {
         XCTAssertTrue(abs(bottom.bottom - viewport.bottom) <= Float(1), "Bottom row: \(bottom) in \(viewport)")
     }
 
+    func testVerticalAnchorWaitsForAnOversizedRowsFinalHeight() {
+        composeRule.setContent { fixture(tailInside: true, shrinkTarget: true).Compose() }
+        composeRule.onNodeWithText("Center row").performClick()
+        let viewport = composeRule.onNodeWithTag("scroll-viewport").fetchSemanticsNode().boundsInRoot
+        composeRule.waitUntil(timeoutMillis: 3000) {
+            let rows = composeRule.onAllNodesWithTag("anchor-row-14").fetchSemanticsNodes()
+            guard let target = rows.firstOrNull() else { return false }
+            let bounds = target.boundsInRoot
+            let finalHeight = Float(68) * composeRule.density.density
+            return abs(bounds.height - finalHeight) <= Float(1) &&
+                abs(bounds.center.y - viewport.center.y) <= Float(1)
+        }
+    }
+
     func testPendingRequestIsLatestOnlyAndRetiredReaderCannotResumeIt() {
         let reader = ScrollViewReaderState()
         var received: [String] = []
@@ -85,8 +105,21 @@ final class LazyScrollTargetTests: SkipUITestCase {
         XCTAssertEqual(received, ["first:latest", "replacement:current"])
     }
 
+    private struct ResizingAnchorRow: View {
+        @State var height = 480.0
+
+        var body: some View {
+            Text("Row 14")
+                .frame(height: height)
+                .task {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    height = 68
+                }
+        }
+    }
+
     private func fixture(tailInside: Bool, captured: ((ScrollViewProxy) -> Void)? = nil,
-                         scrollOnMount: Bool = false) -> some View {
+                         scrollOnMount: Bool = false, shrinkTarget: Bool = false) -> some View {
         ScrollViewReader { proxy in
             captured?(proxy)
             return VStack {
@@ -99,10 +132,15 @@ final class LazyScrollTargetTests: SkipUITestCase {
                     VStack(spacing: 0) {
                         LazyVStack(spacing: 2) {
                             ForEach(0..<30, id: \.self) { index in
-                                Text("Row \(index)")
-                                    .frame(height: Double(index == 14 ? 68 : 40))
-                                    .accessibilityIdentifier("anchor-row-\(index)")
-                                    .id(index)
+                                Group {
+                                    if index == 14 && shrinkTarget {
+                                        ResizingAnchorRow()
+                                    } else {
+                                        Text("Row \(index)").frame(height: Double(index == 14 ? 68 : 40))
+                                    }
+                                }
+                                .accessibilityIdentifier("anchor-row-\(index)")
+                                .id(index)
                             }
                             if tailInside { Color.clear.frame(height: 1).id("tail") }
                         }
