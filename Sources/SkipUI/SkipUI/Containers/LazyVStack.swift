@@ -25,6 +25,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -120,7 +121,7 @@ public struct LazyVStack : View, Renderable {
                     let fraction = anchor?.y
                     targetScroll.value?.cancel()
                     targetScroll.value = coroutineScope.launch {
-                        for correction in 0..<3 {
+                        for correction in 0..<4 {
                             guard itemCollector.value.index(for: id) == itemIndex else { return }
                             if fraction == nil || listState.layoutInfo.visibleItemsInfo.none({ $0.index == itemIndex }) {
                                 if animated {
@@ -153,10 +154,10 @@ public struct LazyVStack : View, Renderable {
                             } else {
                                 listState.scrollToItem(itemIndex, scrollOffset)
                             }
-                            guard correction < 2, fraction > 0, fraction < 1 else { return }
+                            guard fraction > 0, fraction < 1 else { return }
                             // An earlier row can resize after placement and shift the retained offset.
                             // A keyboard transition can change the viewport in the same way.
-                            let drifted = withTimeoutOrNull(750) {
+                            let drifted = withTimeoutOrNull(1500) {
                                 snapshotFlow {
                                     let current = listState.layoutInfo
                                     guard let placed = current.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return true }
@@ -166,6 +167,15 @@ public struct LazyVStack : View, Renderable {
                                 }.first { $0 }
                             }
                             guard drifted == true else { return }
+                            // Wait for reflow before applying another offset to the same row.
+                            delay(150)
+                            guard itemCollector.value.index(for: id) == itemIndex else { return }
+                            if correction == 3 {
+                                if listState.layoutInfo.visibleItemsInfo.none({ $0.index == itemIndex }) {
+                                    listState.scrollToItem(itemIndex)
+                                }
+                                return
+                            }
                         }
                     }
                 }
