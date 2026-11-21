@@ -4,8 +4,6 @@
 #if SKIP
 import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -120,11 +118,11 @@ public struct LazyVStack : View, Renderable {
                         // Measure it after the jump and place it within the actual viewport.
                         let remaining = info.viewportEndOffset - info.viewportStartOffset - item.size
                         let offset = Double(info.viewportStartOffset) + Double(remaining) * fraction
-                        let delta = Float(Double(item.offset) - offset)
+                        let scrollOffset = Int((-offset).rounded())
                         if animated {
-                            listState.animateScrollBy(delta)
+                            listState.animateScrollToItem(itemIndex, scrollOffset)
                         } else {
-                            listState.scrollBy(delta)
+                            listState.scrollToItem(itemIndex, scrollOffset)
                         }
                     }
                 }
