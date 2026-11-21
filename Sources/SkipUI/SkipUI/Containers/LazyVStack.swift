@@ -6,14 +6,12 @@ import androidx.compose.foundation.gestures.FlingBehavior
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,13 +30,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 #elseif canImport(CoreGraphics)
 import struct CoreGraphics.CGFloat
-#endif
-
-#if SKIP
-private func anchoredItemOffset(_ info: LazyListLayoutInfo, itemSize: Int, fraction: Double) -> Double {
-    let remaining = max(0, info.viewportEndOffset - info.viewportStartOffset - itemSize)
-    return Double(info.viewportStartOffset) + Double(remaining) * fraction
-}
 #endif
 
 // SKIP @bridge
@@ -109,63 +100,43 @@ public struct LazyVStack : View, Renderable {
                     }
                 })
                 let targetScroll = remember { mutableStateOf<Job?>(nil) }
-                LaunchedEffect(listState) {
-                    listState.interactionSource.interactions.collect { interaction in
-                        if interaction is DragInteraction.Start { targetScroll.value?.cancel() }
-                    }
-                }
                 let scrollToID = ScrollToIDAction(key: listState) { id, anchor in
                     guard let itemIndex = itemCollector.value.index(for: id) else { return }
                     let animated = Animation.isInWithAnimation
                     let fraction = anchor?.y
                     targetScroll.value?.cancel()
                     targetScroll.value = coroutineScope.launch {
-                        for correction in 0..<3 {
-                            guard itemCollector.value.index(for: id) == itemIndex else { return }
-                            if fraction == nil || listState.layoutInfo.visibleItemsInfo.none({ $0.index == itemIndex }) {
-                                if animated {
-                                    listState.animateScrollToItem(itemIndex)
-                                } else {
-                                    listState.scrollToItem(itemIndex)
-                                }
-                            }
-                            var info = listState.layoutInfo
-                            guard let fraction, fraction.isFinite,
-                                  var item = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
-                            // A newly composed row can briefly measure taller than the viewport.
-                            // Keep the row visible while its height settles before moving into it.
-                            if item.size > info.viewportEndOffset - info.viewportStartOffset {
-                                let provisionalSize = item.size
-                                _ = withTimeoutOrNull(250) {
-                                    snapshotFlow { listState.layoutInfo }.first { next in
-                                        next.visibleItemsInfo.firstOrNull({ $0.index == itemIndex })?.size != provisionalSize
-                                    }
-                                }
-                                guard !listState.isScrollInProgress, itemCollector.value.index(for: id) == itemIndex else { return }
-                                info = listState.layoutInfo
-                                guard let measured = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
-                                item = measured
-                            }
-                            let offset = anchoredItemOffset(info, itemSize: item.size, fraction: fraction)
-                            let scrollOffset = Int((-offset).rounded())
+                        if fraction == nil || listState.layoutInfo.visibleItemsInfo.none({ $0.index == itemIndex }) {
                             if animated {
-                                listState.animateScrollToItem(itemIndex, scrollOffset)
+                                listState.animateScrollToItem(itemIndex)
                             } else {
-                                listState.scrollToItem(itemIndex, scrollOffset)
+                                listState.scrollToItem(itemIndex)
                             }
-                            guard correction < 2, fraction > 0, fraction < 1 else { return }
-                            // An earlier row can resize after placement and shift the retained offset.
-                            // A keyboard transition can change the viewport in the same way.
-                            let drifted = withTimeoutOrNull(750) {
-                                snapshotFlow {
-                                    let current = listState.layoutInfo
-                                    guard let placed = current.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return true }
-                                    let desired = anchoredItemOffset(current, itemSize: placed.size, fraction: fraction)
-                                    let delta = Double(placed.offset) - desired
-                                    return (delta > 1 && listState.canScrollForward) || (delta < -1 && listState.canScrollBackward)
-                                }.first { $0 }
+                        }
+                        var info = listState.layoutInfo
+                        guard let fraction, fraction.isFinite,
+                              var item = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
+                        // A newly composed row can briefly measure taller than the viewport.
+                        // Keep the row visible while its height settles before moving into it.
+                        if item.size > info.viewportEndOffset - info.viewportStartOffset {
+                            let provisionalSize = item.size
+                            _ = withTimeoutOrNull(250) {
+                                snapshotFlow { listState.layoutInfo }.first { next in
+                                    next.visibleItemsInfo.firstOrNull({ $0.index == itemIndex })?.size != provisionalSize
+                                }
                             }
-                            guard drifted == true else { return }
+                            guard !listState.isScrollInProgress, itemCollector.value.index(for: id) == itemIndex else { return }
+                            info = listState.layoutInfo
+                            guard let measured = info.visibleItemsInfo.firstOrNull({ $0.index == itemIndex }) else { return }
+                            item = measured
+                        }
+                        let remaining = max(0, info.viewportEndOffset - info.viewportStartOffset - item.size)
+                        let offset = Double(info.viewportStartOffset) + Double(remaining) * fraction
+                        let scrollOffset = Int((-offset).rounded())
+                        if animated {
+                            listState.animateScrollToItem(itemIndex, scrollOffset)
+                        } else {
+                            listState.scrollToItem(itemIndex, scrollOffset)
                         }
                     }
                 }

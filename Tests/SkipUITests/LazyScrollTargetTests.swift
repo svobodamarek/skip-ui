@@ -3,8 +3,11 @@
 #if SKIP
 import SwiftUI
 import XCTest
-import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -66,27 +69,16 @@ final class LazyScrollTargetTests: SkipUITestCase {
     }
 
     func testVerticalAnchorWaitsForAnOversizedRowsFinalHeight() {
-        let height = mutableStateOf(480.0)
-        composeRule.setContent { fixture(tailInside: true, resizingRow: 14, resizingHeight: height).Compose() }
-        assertCenteredAfterResize(height, finalHeight: 68)
-    }
-
-    func testVerticalAnchorReturnsAfterThePrecedingRowShrinks() {
-        let height = mutableStateOf(480.0)
-        composeRule.setContent { fixture(tailInside: true, resizingRow: 13, resizingHeight: height).Compose() }
-        assertCenteredAfterResize(height, finalHeight: 40)
-    }
-
-    private func assertCenteredAfterResize(_ height: MutableState<Double>, finalHeight: Double) {
+        composeRule.setContent { fixture(tailInside: true, shrinkTarget: true).Compose() }
         composeRule.onNodeWithText("Center row").performClick()
         let viewport = composeRule.onNodeWithTag("scroll-viewport").fetchSemanticsNode().boundsInRoot
         composeRule.waitUntil(timeoutMillis: 3000) {
-            guard height.value == finalHeight else { return false }
             let rows = composeRule.onAllNodesWithTag("anchor-row-14").fetchSemanticsNodes()
             guard let target = rows.firstOrNull() else { return false }
-            let expectedHeight = Float(68) * composeRule.density.density
-            return abs(target.boundsInRoot.height - expectedHeight) <= Float(1) &&
-                abs(target.boundsInRoot.center.y - viewport.center.y) <= Float(1)
+            let bounds = target.boundsInRoot
+            let finalHeight = Float(68) * composeRule.density.density
+            return abs(bounds.height - finalHeight) <= Float(1) &&
+                abs(bounds.center.y - viewport.center.y) <= Float(1)
         }
     }
 
@@ -113,9 +105,21 @@ final class LazyScrollTargetTests: SkipUITestCase {
         XCTAssertEqual(received, ["first:latest", "replacement:current"])
     }
 
+    private struct ResizingAnchorRow: View {
+        @State var height = 480.0
+
+        var body: some View {
+            Text("Row 14")
+                .frame(height: height)
+                .task {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                    height = 68
+                }
+        }
+    }
+
     private func fixture(tailInside: Bool, captured: ((ScrollViewProxy) -> Void)? = nil,
-                         scrollOnMount: Bool = false, resizingRow: Int? = nil,
-                         resizingHeight: MutableState<Double>? = nil) -> some View {
+                         scrollOnMount: Bool = false, shrinkTarget: Bool = false) -> some View {
         ScrollViewReader { proxy in
             captured?(proxy)
             return VStack {
@@ -128,16 +132,11 @@ final class LazyScrollTargetTests: SkipUITestCase {
                     VStack(spacing: 0) {
                         LazyVStack(spacing: 2) {
                             ForEach(0..<30, id: \.self) { index in
-                                let title = "Row \(index)"
-                                let height = Double(index == 14 ? 68 : 40)
                                 Group {
-                                    if index == resizingRow, let resizingHeight {
-                                        Text(title).frame(height: resizingHeight.value).task {
-                                            try? await Task.sleep(nanoseconds: 80_000_000)
-                                            resizingHeight.value = height
-                                        }
+                                    if index == 14 && shrinkTarget {
+                                        ResizingAnchorRow()
                                     } else {
-                                        Text(title).frame(height: height)
+                                        Text("Row \(index)").frame(height: Double(index == 14 ? 68 : 40))
                                     }
                                 }
                                 .accessibilityIdentifier("anchor-row-\(index)")
