@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "MyProduct", targets: ["MyTarget"]),
     ],
     dependencies: [
-        .package(url: "https://source.skip.dev/skip-ui.git", from: "1.0.0"),
+        .package(url: "https://github.com/skiptools/skip-ui.git", from: "1.0.0"),
     ],
     targets: [
         .target(name: "MyTarget", dependencies: [
@@ -35,7 +35,7 @@ SkipUI is used directly by [Skip Lite](https://skip.dev/docs/modes/#lite) transp
 
 ## Dependencies
 
-SkipUI depends on the [skip](https://source.skip.dev/skip) transpiler plugin. The transpiler must transpile SkipUI's own source code, and SkipUI relies on the transpiler's transformation of SwiftUI code. See [Implementation Strategy](#implementation-strategy) for details. SkipUI also depends on the [SkipFoundation](https://github.com/skiptools/skip-foundation) and [SkipModel](https://github.com/skiptools/skip-model) packages.
+SkipUI depends on the [skip](https://github.com/skiptools/skip) transpiler plugin. The transpiler must transpile SkipUI's own source code, and SkipUI relies on the transpiler's transformation of SwiftUI code. See [Implementation Strategy](#implementation-strategy) for details. SkipUI also depends on the [SkipFoundation](https://github.com/skiptools/skip-foundation) and [SkipModel](https://github.com/skiptools/skip-model) packages.
 
 SkipUI is part of the core *Core Skip Frameworks* and is not intended to be imported directly.
 The module is transparently adopted by importing SwiftUI in compiled Swift, and through the translation of `import SwiftUI` into `import skip.ui.*` for transpiled code.
@@ -543,10 +543,17 @@ extension View {
     public func material3TopAppBar(_ options: @Composable (Material3TopAppBarOptions) -> Material3TopAppBarOptions) -> some View
 }
 
+public enum Material3TopAppBarNavigationIconButtonStyle {
+    case iconButton
+    case filledIconButton
+}
+
 public struct Material3TopAppBarOptions {
     public var title: @Composable () -> Void
     public var modifier: androidx.compose.ui.Modifier
     public var navigationIcon: @Composable () -> Void
+    public var navigationIconButtonStyle: Material3TopAppBarNavigationIconButtonStyle
+    public var navigationIconButtonColors: androidx.compose.material3.IconButtonColors?
     public var colors: androidx.compose.material3.TopAppBarColors
     public var scrollBehavior: androidx.compose.material3.TopAppBarScrollBehavior?
     public var preferCenterAlignedStyle: Bool
@@ -577,6 +584,67 @@ public struct Material3RippleOptions {
     public var rippleAlpha: androidx.compose.material.ripple.RippleAlpha? = nil
 }
 ```
+
+## Android Rendering Performance
+
+SkipUI provides Android-only modifiers for avoiding repeated work in expensive view subtrees. Both modifiers below return the original view on non-Android platforms.
+
+### Reusing Equal Content
+
+Use `.androidEquatable()` on an `Equatable` view to reuse its evaluated Android content while the view value remains equal:
+
+```swift
+struct ContactRow: View, Equatable {
+    let contact: Contact
+
+    var body: some View {
+        HStack {
+            Text(contact.name)
+            Spacer()
+            Text(contact.status)
+        }
+    }
+}
+
+ContactRow(contact: contact)
+    .androidEquatable()
+```
+
+For a view that is not itself `Equatable`, pass an explicit value to `.androidEquatable(recomposeOverride:)`:
+
+```swift
+ContactRow(contact: contact, onSelect: onSelect)
+    .androidEquatable(
+        recomposeOverride: ContactRowInputs(
+            contact: contact,
+            isSelected: isSelected
+        )
+    )
+```
+
+Think of `recomposeOverride` as a cache key. When a parent recomposes and the key is unchanged, SkipUI reuses the child's evaluated content instead of evaluating its body again. When the key changes, SkipUI evaluates the child again. Include every value that can affect the child's body, including relevant environment and hoisted state values.
+
+State read inside the optimized child's body is not an automatic invalidation input. If a child must update from state, hoist that state above the optimized view and include its value in `recomposeOverride`. Modifiers applied after `.androidEquatable(...)` remain outside the cached content and can continue to receive updated values and actions.
+
+This is an explicit Android optimization rather than the standard SwiftUI `.equatable()` modifier. Use it only after identifying repeated body evaluation as meaningful work.
+
+### Retained Composition Boundaries
+
+For a subtree that needs its own retained Compose identity and lifecycle, use `.androidCompositionBoundary(id:inputs:)`:
+
+```swift
+PlayerSurface(player: player)
+    .androidCompositionBoundary(
+        id: player.id.uuidString,
+        inputs: String(player.renderRevision)
+    )
+```
+
+Keeping `id` stable preserves the hosted composition and its state. Changing `inputs` updates the content inside the existing host. Changing `id` disposes the old host and creates a new one. Treat `inputs` as a revision token and change it whenever any value used to build the retained content changes; content remains unchanged while both `id` and `inputs` are unchanged.
+
+The boundary inherits the current Compose composition locals, including SkipUI environment values. It is a composition and lifecycle boundary, not a layout boundary: modifiers and constraints outside the boundary continue to measure the same retained host and child. A size change therefore remeasures native-backed content without recreating or re-bridging it. If native content must keep fixed bounds, make that an explicit surrounding-layout decision rather than relying on the composition boundary.
+
+An Android composition boundary creates a separate Compose host, so it is heavier than `.androidEquatable(...)`. Prefer equality reuse for ordinary views and collection rows. Use a composition boundary when the subtree specifically needs retained hosting or lifecycle isolation.
 
 ## Supported SwiftUI
 
@@ -733,12 +801,14 @@ Support levels:
           <details>
               <summary><code>DisclosureGroup</code> (<a href="https://skip.dev/docs/components/disclosuregroup/">example</a>)</summary>
               <ul>
+                  <li><code>init(@ViewBuilder content: @escaping () -> any View, @ViewBuilder label: () -> any View)</code></li>
                   <li><code>init(isExpanded: Binding&lt;Bool&gt;, @ViewBuilder content: @escaping () -> any View, @ViewBuilder label: () -> any View)</code></li>
+                  <li><code>init(_ titleKey: LocalizedStringKey, @ViewBuilder content: @escaping () -> any View)</code></li>
+                  <li><code>init(_ titleResource: LocalizedStringResource, @ViewBuilder content: @escaping () -> any View)</code></li>
                   <li><code>init(_ titleKey: LocalizedStringKey, isExpanded: Binding&lt;Bool&gt;, @ViewBuilder content: @escaping () -> any View)</code></li>
-                    <li><code>init(_ titleResource: LocalizedStringResource, isExpanded: Binding&lt;Bool&gt;, @ViewBuilder content: @escaping () -> any View)</code></li>
+                  <li><code>init(_ titleResource: LocalizedStringResource, isExpanded: Binding&lt;Bool&gt;, @ViewBuilder content: @escaping () -> any View)</code></li>
+                  <li><code>init(_ label: String, @ViewBuilder content: @escaping () -> any View)</code></li>
                   <li><code>init(_ label: String, isExpanded: Binding&lt;Bool&gt;, @ViewBuilder content: @escaping () -> any View)</code></li>
-                  <li>Does not animate when used as a <code>List</code> or <code>Form</code> item</li>
-                  <li>Always animates when **not** used as a <code>List</code> or <code>Form</code> item</li>
               </ul>
           </details>      
        </td>
@@ -1257,6 +1327,7 @@ Support levels:
               <summary><code>Text</code> (<a href="https://skip.dev/docs/components/text/">example</a>)</summary>
               <ul>
                   <li><code>Text(...) + Text(...)</code> is not supported</li>
+                  <li>Editable <code>Text(AttributedString)</code> supports fonts, foreground colors, links, single solid underlines and strikethroughs, baseline offsets, and inline Markdown intents. See <a href="#editable-attributed-text">Editable attributed text</a>.</li>
                   <li>For formatters, only <code>Text.DateStyle.date</code> and <code>Text.DateStyle.time</code> are supported</li>
               </ul>
           </details>      
@@ -1411,6 +1482,18 @@ Support levels:
       <td><code>.alert</code></td>
     </tr>
     <tr>
+      <td>🟡</td>
+      <td>
+          <details>
+              <summary><code>.alignmentGuide</code></summary>
+              <ul>
+                  <li>Supports <code>.listRowSeparatorLeading</code> and <code>.listRowSeparatorTrailing</code> only</li>
+                  <li>See <a href="#list-row-separator-alignment">List Row Separator Alignment</a></li>
+              </ul>
+          </details>
+      </td>
+    </tr>
+    <tr>
       <td>✅</td>
       <td><code>.allowsHitTesting</code></td>
     </tr>
@@ -1456,16 +1539,8 @@ Support levels:
       <td><code>.backgroundStyle</code></td>
     </tr>
     <tr>
-      <td>🟡</td>
-      <td>
-          <details>
-              <summary><code>.badge</code></summary>
-              <ul>
-                  <li>Supported on <code>List</code> items</li>
-                  <li>Not yet supported on <code>TabView</code></li>
-              </ul>
-          </details>
-      </td>
+      <td>✅</td>
+      <td><code>.badge</code></td>
     </tr>
     <tr>
       <td>🟢</td>
@@ -1659,6 +1734,17 @@ Support levels:
                   <li>See <a href="#gestures">Gestures</a></li>
               </ul>
           </details>      
+       </td>
+    </tr>
+    <tr>
+      <td>🟢</td>
+      <td>
+          <details>
+              <summary><code>.simultaneousGesture</code> (<a href="https://skip.dev/docs/components/gesture/">example</a>)</summary>
+              <ul>
+                  <li>See <a href="#gestures">Gestures</a></li>
+              </ul>
+          </details>
        </td>
     </tr>
     <tr>
@@ -2108,6 +2194,7 @@ Support levels:
               <summary><code>.searchable</code> (<a href="https://skip.dev/docs/components/searchable/">example</a>)</summary>
               <ul>
                 <li><code>func searchable(text: Binding&lt;String>, prompt: Text? = nil) -> some View</code></li>
+                <li><code>func searchable(text: Binding&lt;String>, isPresented: Binding&lt;Bool>, prompt: Text? = nil) -> some View</code></li>
                 <li><code>func searchable(text: Binding&lt;String>, prompt: String) -> some View</code></li>
               </ul>
           </details>      
@@ -2501,6 +2588,7 @@ Support levels:
                   <li><code>var delegate: (any UNUserNotificationCenterDelegate)?</code></li>
                   <li><code>func add(_ request: UNNotificationRequest) async throws</code></li>
                   <li>The `add` function ignores all repeat options and and simply delivers the notification either immediately or after the next trigger date is reached.</li>
+                  <li>As on iOS, adding a request replaces the pending request with the same identifier.</li>
                   <li><code>func pendingNotificationRequests() async -> [UNNotificationRequest]</code></li>
                   <li><code>func removePendingNotificationRequests(withIdentifiers identifiers: [String])</code></li>
                   <li><code>func removeAllPendingNotificationRequests()</code></li>
@@ -2535,9 +2623,12 @@ The following properties are currently animatable:
 - `.frame` width and height
 - `.offset`
 - `.opacity`
+- `.padding`
 - `.rotationEffect`
 - `.scaleEffect`
 - `.stroke` color
+
+Only values changed by a matching `withAnimation` or animated `Transaction` use that animation. A concurrent plain state write snaps to its new value, and a plain write to a value with an in-progress animation cancels that animation and snaps to the new target.
 
 All of SwiftUI's built-in transitions are supported on Android. To use transitions or to animate views being added or removed in general, however, you **must** assign a unique `.id` value to every view in the parent `HStack`, `VStack`, or `ZStack`:
 
@@ -2627,14 +2718,22 @@ See the [Skip Showcase app](https://github.com/skiptools/skipapp-showcase) `Text
 
 SwiftUI has many built-in environment keys. These keys are defined in `EnvironmentValues` and typically accessed with the `@Environment` property wrapper. In additional to supporting your custom environment keys, SkipUI exposes the following built-in environment keys:
 
+- `accessibilityEnabled` (read-only)
+- `accessibilityInvertColors` (read-only)
+- `accessibilityReduceMotion` (read-only)
+- `accessibilityReduceTransparency` (read-only; Android maps to "reduce blur effects")
+- `accessibilitySwitchControlEnabled` (read-only)
+- `accessibilityVoiceOverEnabled` (read-only)
 - `autocorrectionDisabled` (read-only)
 - `backgroundStyle`
+- `colorSchemeContrast` (read-only)
 - `dismiss`
 - `font`
 - `horizontalSizeClass`
 - `isEnabled`
 - `isSearching` (read-only)
 - `layoutDirection`
+- `legibilityWeight` (read-only)
 - `lineLimit`
 - `locale`
 - `openURL`
@@ -2661,15 +2760,18 @@ ForEach([person1, person2, person3], id: \.fullName) { person in
 
 **Important**: When the body of your `ForEach` contains multiple top-level views (e.g. a full row of a `VGrid`), or any single view that expands to additional views (like a `Section` or a nested `ForEach`), SkipUI must "unroll" the loop in order to supply all its views individually to Compose. This means that the `ForEach` will be entirely iterated up front, though the views it produces won't yet be rendered.
 
+SkipUI uses each element's `ForEach` identifier as its Android composition identity, including when an unrolled `ForEach` is rendered in an `HStack`, `VStack`, or `ZStack`. Use stable, unique identifiers so retained state and optimized content continue to follow the same element when the collection is inserted into, removed from, or reordered.
+
 ### Gestures
 
-SkipUI currently supports tap, long press, drag, magnify, and rotate gestures. You can use either the general `.gesture` modifier or the specialized modifiers like `.onTapGesture` to add gesture support to your views. The following limitations apply:
+SkipUI currently supports tap, long press, drag, magnify, and rotate gestures. You can use the general `.gesture` modifier, `.simultaneousGesture` for supported gesture observers, or specialized modifiers like `.onTapGesture` to add gesture support to your views. The following limitations apply:
 
 - `@GestureState` is only supported in Skip Fuse. Use the `Gesture.onEnded` modifier to reset your state.
 - Tap counts > 2 are not supported.
 - Gesture velocity and predicted end location are always reported as zero and the current location, respectively.
 - Only the `onChanged` and `onEnded` gesture modifiers are supported.
 - Customization of minimum touch duration, distance, etc. is generally not supported.
+- `.simultaneousGesture` support is partial. It can observe supported gestures on the same rendered view, including drag observation while scroll views continue scrolling, but only `.all` and `.none` have meaningful mask behavior. `.gesture` and `.subviews` masks are not distinguished.
 - When applying gestures to an offset view, place any gesture modifiers **before** the `.offset` modifier.
 
 There is one exception to the last limitation: you **can** create a `DragGesture(minimumDistance: 0)` in order to detect touch down events immediately.
@@ -2896,6 +2998,132 @@ Image(systemName: "Icons.Filled.Settings")
 #endif
 ```
 
+#### First-frame rendering and `AsyncImagePhase` quirks
+
+SkipUI's `AsyncImage` is built on top of [Coil for Android](https://coil-kt.github.io/coil/), which was inspired by SwiftUI. Just like SwiftUI, Coil allows its users to specify an URL and a placeholder, or to react to phase changes as the image loads.
+
+But there is one major difference between Coil's `AsyncImage` and SwiftUI's `AsyncImage`. On the very first frame, Coil cannot know whether the image will be successfully rendered from the memory cache, because it can't yet know the size of the layout constraints.
+
+This may impact you if you use [`AsyncImage(url:scale:transaction:content:)`](https://developer.apple.com/documentation/swiftui/asyncimage/init(url:scale:transaction:content:)), where the `content` callback accepts an [`AsyncImagePhase`](https://developer.apple.com/documentation/swiftui/asyncimagephase) enum, with three phases:
+
+* `empty`: No image is loaded
+* `failure(any Error)`: An image failed to load with an error
+* `success(Image)`: An image successfully loaded
+
+Instead of three phases, Coil has _four_ phases: `Success`, `Failure`, `Loading`, and `Empty`. `Empty` is the state where Coil doesn't yet know whether the image is ready or not.
+
+To model this, SkipUI's `empty` case is actually `empty(Image?)`. You can use `let image: Image? = phase.image` to read it. If the phase is `empty` and the image is `nil`, then Coil is `Loading`, and you should show your placeholder.
+
+If the image is not `nil` in the `empty` case, you can decide what to do with that image.
+
+There are a few options available to you:
+
+1. Option 1 (Optimistic): You can optimistically render the image, hoping to get a cache hit, delaying rendering the placeholder.
+
+    ```swift
+    AsyncImage(url: url) { phase in
+        switch phase {
+        case .empty:
+            if let image = phase.image {
+                image.resizable()
+            } else {
+                ProgressView()
+            }
+        case .failure:
+            Color.red
+        case .success(let image):
+            image.resizable()
+        }
+    }
+    ```
+
+    **Beware, this can cause a layout shift.** If the image isn't ready yet, it will always render at 0x0 size. To workaround this, consider using a transparent `Color.clear` placeholder in Option 2, below.
+
+2. Option 2 (ZStack): You can render the placeholder underneath the image in a `ZStack` when the phase is `empty`. If the image renders (and if the image doesn't include any transparency), it will completely obscure the placeholder.
+
+    ```swift
+    AsyncImage(url: url) { phase in
+        switch phase {
+        case .empty:
+            if let image = phase.image {
+                ZStack {
+                    ProgressView() // or Color.clear
+                    if let image = phase.image {
+                        image.resizable()
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+        case .failure:
+            Color.red
+        case .success(let image):
+            image.resizable()
+        }
+    }
+    ```
+
+    If you use this Option 2 (ZStack), and your image contains transparency, the placeholder might be visible underneath your image on the first frame of rendering. In that case, consider using a transparent placeholder for the `empty` case where an `image` is available, like `Color.clear`.
+
+2. Option 3 (Pessimistic): You can pessimistically render the placeholder, waiting to render the image until we can be certain it's ready.
+
+    ```swift
+    AsyncImage(url: url) { phase in
+        switch phase {
+        case .empty:
+            ProgressView()
+        case .failure:
+            Color.red
+        case .success(let image):
+            image.resizable()
+        }
+    }
+    ```
+
+    This is what you'll get if you write idiomatic SwiftUI code with [`AsyncImage(url:scale:transaction:content:)`](https://developer.apple.com/documentation/swiftui/asyncimage/init(url:scale:transaction:content:)).
+
+
+If you use [`AsyncImage(url:scale:)`](https://developer.apple.com/documentation/swiftui/asyncimage/init(url:scale:)) or [`AsyncImage(url:scale:content:placeholder:)`](https://developer.apple.com/documentation/swiftui/asyncimage/init(url:scale:content:placeholder:)), SkipUI will prefer Option 2 (ZStack), so your image can render as soon as possible. We use a `Color.clear` placeholder during the first frame, ensuring that the layout doesn't shift, but if the image doesn't load instantly, this will delay showing a visible placeholder for one frame.
+
+##### Use `.subcomposeAsyncImage()` to opt out of first-frame rendering quirks (at a performance cost)
+
+Lastly, there is a mode of Coil that _doesn't_ use Coil's `Empty` phase, called `SubcomposeAsyncImage`. Under the hood, `SubcomposeAsyncImage` uses Compose `BoxWithConstraints` (which relies on `SubcomposeLayout`) to measure the size of the constraints before rendering.
+
+Coil's documentation warns that `SubcomposeAsyncImage` is "slow."
+
+> Subcomposition is slower than regular composition so this composable may not be suitable for performance-critical parts of your UI (e.g. `LazyList`).
+
+> Specifically, [SubcomposeAsyncImage] is only useful if you need to observe `AsyncImagePainter.state` [SkipUI AsyncImagePhase] and you can't have it be `Empty` for the first composition and first frame.
+
+To opt-in to using `SubcomposeAsyncImage`, you can use the Android-only `.subcomposeAsyncImage()` modifier.
+
+```swift
+AsyncImage(url: url) { image in
+    image.resizable()
+} placeholder: {
+    Color.gray
+}
+#if os(Android)
+.subcomposeAsyncImage()
+#endif
+```
+
+`.subcomposeAsyncImage()` sets an environment value, so you can set it at a high level; it will affect all images in its tree. You can use `.subcomposeAsyncImage(false)` to turn it back off for an entire subtree.
+
+To decide whether you "need" this, decide what's most important to you:
+
+1. Is rendering the image as soon as possible your top priority?
+
+    In that case, don't use `.subcomposeAsyncImage()`. SkipUI's default already optimizes for this.
+
+2. Is it more important to render the placeholder as soon as possible, even if that delays rendering the image?
+
+    In that case, use [`AsyncImage(url:scale:transaction:content:)`](https://developer.apple.com/documentation/swiftui/asyncimage/init(url:scale:transaction:content:)) pessimistically rendering your placeholder in `case empty:`. (See "Option 3" above.)
+
+3. Is it more important that the first frame be "correct" (showing the rendered image or a visible placeholder), even if this requires doing more work on the main UI thread?
+
+    That's when you should use `.subcomposeAsyncImage()`. `.subcomposeAsyncImage()` will show the correct UI slower than the other two options, but the UI will be correct on the very first frame.
+
 ### Layout
 
 SkipUI fully supports SwiftUI's various layout mechanisms, including `HStack`, `VStack`, `ZStack`, and the `.frame` modifier. If you discover layout edge cases where the result on Android does not match the result on iOS, please file an Issue. The following is a list of known cases where results may not match:
@@ -2974,6 +3202,24 @@ List($people, id: \.fullName, editActions: .all) { $person in
 
 You can also enable editing by using a `ForEach` with the `.onDelete` and `.onMove` modifiers. Make sure your `ForEach` also supplies an `id` for each item.
 
+#### List Row Separator Alignment
+
+Use SwiftUI's horizontal separator guides to customize a list row's separator:
+
+```swift
+Text("Title")
+    .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+        dimensions[.leading] + 12
+    }
+    .alignmentGuide(.listRowSeparatorTrailing) { dimensions in
+        dimensions[.trailing] - 12
+    }
+```
+
+The closure receives the modified view's measured width and height in points. `ViewDimensions` supports `.leading`, `.center`, `.trailing`, and the two separator guides. Positions are relative to the view's leading edge and mirror in right-to-left layouts. Guides on nested row content propagate through layout containers, so a guide on a label beside an icon can align the separator with that label. Modifier order matters: padding outside a guide shifts its position with the content.
+
+Rows without explicit guides retain their existing separator insets. These guides only position separators; they do not change row content placement or separator visibility. Other alignment guides, custom `AlignmentID`s, baseline guides, and explicit-guide subscripts are not currently supported.
+
 #### List Limitations
 
 - Compose requires that every `id` value in a `List` is unique. This applies even if your list consists of multiple `Sections` or uses multiple `ForEach` components to define its content.
@@ -3019,7 +3265,185 @@ SkipUI supports all of these models. When using `.navigationDestination(isPresen
 
 Compose imposes an additional restriction as well: we must be able to stringify `.navigationDestination` data key types. See [Restrictions on Identifiers](#restrictions-on-identifiers) below.
 
+#### Prevent layout shifting with hints
+
+Android Compose's `TopAppBar` APIs ask the client to choose a size and pass it a `title` parameter before the navigation bar composes. In SwiftUI, you specify the display mode and title using modifiers on your rendered content,  `navigationBarTitleDisplayMode` and the `navigationTitle`. Under the hood, these modifiers set SwiftUI [preferences](https://developer.apple.com/documentation/swiftui/preferences) that modify the behavior of the `NavigationStack`.
+
+If your content composes slowly, this can cause a "layout shift," where the `NavigationStack` tries to guess the height of your navigation bar, then later discovers the actual height, shifting your content up/down as the user views it.
+
+To prevent layout shifting, you can use the `navigationStackLayoutHints` modifier, like this:
+
+```swift
+struct MyView: View {
+    var body: some View {
+        NavigationStack{
+            Text("My Content")
+                .navigationTitle("My Title")
+                .navigationBarTitleDisplayMode(.inline)
+        }
+        #if os(Android)
+        .navigationStackLayoutHints(
+            expectedTitle: Text("My Title"),
+            expectedTitleDisplayMode: .inline
+        )
+        #endif
+    }
+}
+```
+
+These hints tell `NavigationStack` to render the correct navigation bar content on the first try, eliminating layout shifts.
+
+If your navigation destinations have different expectations, you can set them with `navigationDestinationLayoutHints`, like this:
+
+```swift
+struct CityPickerView: View {
+    var body: some View {
+        NavigationStack {
+            List(City.allCases) { city in
+                NavigationLink(value: city) {
+                    rowView(city: city)
+                }
+            }
+            .navigationTitle("Cities")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: City.self) { city in
+                CityView(city: city)
+                    .navigationTitle(city.rawValue)
+                    .navigationBarTitleDisplayMode(.large)
+            }
+            #if os(Android)
+            .navigationDestinationLayoutHints(
+                for: City.self,
+                expectedTitleDisplayMode: .large
+            )
+            #endif
+        }
+        #if os(Android)
+        .navigationStackLayoutHints(
+            expectedTitle: Text("Cities"),
+            expectedTitleDisplayMode: .inline
+        )
+        #endif
+    }
+}
+```
+
+#### Configure navigation transition animations
+
+SkipUI uses [Navigation 3](https://developer.android.com/guide/navigation/navigation-3) transition animations to animate pushing/popping in  `NavigationStack` and to animate switching tabs in `TabView`. For `TabView`, we use Navigation 3's default animation (a quick fade), and for `NavigationStack`, we simulate SwiftUI's default animation with a slide + fade animation.
+
+You can configure these navigation animations with the `.navigationStackTransitions` and `.tabViewTransitions` modifiers. You pass it a closure that returns a `NavDisplayTransitionOptions` object.
+
+```swift
+public struct NavDisplayTransitionOptions {
+    public enum TransitionPreset {
+        case `default` // `default` uses NavDisplay.defaultTransitionSpec, .defaultPopTransitionSpec, and .defaultPredictivePopTransitionSpec
+        case slideIn
+        case slideOut
+        case fade
+        case slideInAndFade // This is the default NavigationStack transition
+        case slideOutAndFade
+        case none // instant transition with no animation
+    }
+
+    public init(
+        transition: TransitionPreset = .default,
+        popTransition: TransitionPreset = .default,
+        predictivePopTransition: TransitionPreset = .default
+    )
+
+    public init(_ transitionPresets: TransitionPreset)
+
+    public func copy(
+        transition: TransitionPreset? = nil,
+        popTransition: TransitionPreset? = nil,
+        predictivePopTransition: TransitionPreset? = nil
+    ) -> NavDisplayTransitionOptions
+
+    #if SKIP
+    public let transitionSpec: ContentTransform?
+    public let popTransitionSpec: ContentTransform?
+    public let predictivePopTransitionSpec: ContentTransform?
+
+    public init(
+        transitionSpec: ContentTransform?,
+        popTransitionSpec: ContentTransform?,
+        predictivePopTransitionSpec: ContentTransform?
+    )
+
+    public init(_ transitionSpecs: ContentTransform?)
+
+    public func copy(
+        transitionSpec: ContentTransform? = self.transitionSpec,
+        popTransitionSpec: ContentTransform? = self.popTransitionSpec,
+        predictivePopTransitionSpec: ContentTransform? = self.predictivePopTransitionSpec
+    ) -> NavDisplayTransitionOptions
+    #endif
+}
+```
+
+Your closure can either return your own instance of `NavDisplayTransitionOptions`, or a copy of the provided options, changing just one of the transitions.
+
+```swift
+#if os(Android)
+.tabViewTransitions { options in
+    NavDisplayTransitionOptions(.none)
+}
+.navigationStackTransitions { _ in
+    options.copy(predictivePopTransition: .fade)
+}
+#endif
+```
+
+In transpiled `#if SKIP` code, you can specify a custom animation spec. (In Skip Fuse, you'd use [`composeModifier`](#composemodifier) for that.)
+
+```swift
+#if os(Android)
+.composeModifier {
+    CustomNavigationAnimationSpecModifier()
+}
+#endif
+
+// ...
+
+#if SKIP
+struct CustomNavigationAnimationSpecModifier : ContentModifier {
+    func modify(view: any View) -> any View {
+        view.composeModifier {
+            $0.navigationStackTransitions { _ in
+                NavDisplayTransitionOptions(
+                    // this example is just .slideInAndFade, but you could customize it however you like
+                    (slideInHorizontally { $0 } + fadeIn()).togetherWith(slideOutHorizontally { -$0 } + fadeOut())
+                )
+            }
+        }
+    }
+}
+#endif
+```
 #### Modals
+
+Fixed `.height(...)` presentation detents describe usable content height; the bottom system-bar
+inset is added separately, and oversized heights are capped at the large-sheet boundary. For
+content-sized sheets, measure the natural content height and provide a single height detent.
+Android currently selects only one entry from a set of detents rather than supporting resizing
+between multiple detents.
+
+Android supports the **Color-only** form of `.presentationBackground(_:)`, including clear and
+partially opaque colors. Apply it directly to the root view returned by the `.sheet` or
+`.fullScreenCover` content closure:
+
+```swift
+SomeContentView()
+    .sheet(isPresented: $isSheetPresented) {
+        SheetContentView()
+            .presentationBackground(Color.clear)
+    }
+```
+
+`Color.clear` reveals the presenting view wherever the sheet content is transparent. Other shape
+styles, such as materials and gradients, and custom background views remain unsupported. The
+default background is unchanged when the modifier is absent.
 
 Skip supports standard modal presentations. Android apps typically allow users to dismiss modals with the Android back button. Skip allows you to selectively disable this behavior with the Android-only `backDismissDisabled(_ isDisabled: Bool = true)` SwiftUI modifier. If you use this modifier, you **must** put it on the top-level view embedded in your `.sheet` or `.fullScreenCover`, as in the following example:
 
@@ -3149,7 +3573,7 @@ The most common way to test SkipUI's support for a SwiftUI component is through 
 
 ### SkipLite Code Transformations
 
-SkipUI does not work in isolation. When used from Skip Lite transpiled Swift, it depends on transformations the [skip](https://source.skip.dev/skip) plugin makes to SwiftUI code. And while Skip generally strives to write Kotlin that is similar to hand-crafted code, these SwiftUI transformations are not something you'd want to write yourself. Before discussing SkipUI's implementation, let's explore them.
+SkipUI does not work in isolation. When used from Skip Lite transpiled Swift, it depends on transformations the [skip](https://github.com/skiptools/skip) plugin makes to SwiftUI code. And while Skip generally strives to write Kotlin that is similar to hand-crafted code, these SwiftUI transformations are not something you'd want to write yourself. Before discussing SkipUI's implementation, let's explore them.
 
 Both SwiftUI and Compose are declarative UI frameworks. Both have mechanisms to track state and automatically re-render when state changes. SwiftUI models user interface elements with `View` objects, however, while Compose models them with `@Composable` functions. The Skip transpiler must therefore translate your code defining a `View` graph into `@Composable` function calls. This involves two primary transformations:
 
@@ -3298,7 +3722,47 @@ Still other modifiers don't affect rendering at all, but perform side effects or
 
 Like other SwiftUI components, modifiers use `#if SKIP ... #else ...` to stub the Swift implementation and keep SkipUI buildable in Xcode.
 
-## License
+## Editable attributed text
 
-This software is licensed under the 
-[Mozilla Public License 2.0](https://www.mozilla.org/MPL/).
+With the matching SkipFoundation editable-attributed-string support, Lite code
+can use the same range-editing syntax as SwiftUI:
+
+```swift
+var text = AttributedString("Hello world")
+if let range = text.range(of: "world") {
+    text[range].font = .headline
+    text[range].foregroundColor = .orange
+    text[range].underlineStyle = .single
+}
+Text(text)
+```
+
+The same properties are available on `AttributeContainer` and readable on runs.
+`Text` snapshots the current attributes into the shared run renderer, including
+edits made after Markdown parsing. Fonts, foreground colors, links, baseline
+offsets, and the supported inline presentation intents are rendered. Underline
+and strikethrough values currently render as single solid lines; their pattern
+and color options are not rendered.
+
+Case-insensitive search ranges can be highlighted using the same API on both platforms:
+
+```swift
+var text = AttributedString("Search highlighting in Skip")
+if let range = text.range(of: "skip", options: .caseInsensitive) {
+    text[range].foregroundColor = .accentColor
+}
+Text(text)
+```
+
+SkipFoundation performs the search using Android ICU and returns a range in the
+original text. See its README for supported search options and platform differences.
+
+Infer ranges from `range(of:)` or `runs`. Lite does not implement generic attribute
+scopes or explicit `Range<AttributedString.Index>` slicing. See SkipFoundation's
+editable attributed strings documentation for the supported subset.
+
+This requires SkipFoundation 1.4.9 or later for editable attributed strings and
+ICU search, merged in
+[SkipFoundation PR #143](https://github.com/skiptools/skip-foundation/pull/143).
+The package declares this minimum release requirement. No fork or local dependency
+is required.

@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if SKIP
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -14,6 +13,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+
+/// Rank for monotonic merge: higher means stronger cross-axis expansion intent (issue #389 loop).
+private func composeFlexibleExpansionRank(_ value: Float?) -> Int {
+    guard let value else { return 0 }
+    if value == Float.flexibleFill { return 4 }
+    if value == Float.flexibleSpace { return 3 }
+    if value == Float.flexibleUnknownWithSpace { return 2 }
+    if value == Float.flexibleUnknownNonExpanding { return 1 }
+    return 0
+}
+
+/// Keeps the stronger expansion classification so SideEffects cannot oscillate downward between frames.
+private func composeFlexibleMergedMax(_ current: Float?, _ proposed: Float?) -> Float? {
+    if composeFlexibleExpansionRank(proposed) > composeFlexibleExpansionRank(current) {
+        return proposed
+    }
+    return current
+}
 
 /// Composable to handle sizing and layout in a SwiftUI-like way for containers that compose child content.
 ///
@@ -34,7 +51,7 @@ import androidx.compose.ui.Modifier
 /// flexible layout so that if the container content uses them, the container itself can recompose with the appropriate
 /// expansion to match its content. Note that this generally only affects final layout when an expanding child is in a
 /// container that is itself in a container, and it has to share space with other members of the parent container.
-@Composable public func ComposeFlexibleContainer(axis: Axis? = nil, eraseAxis: Bool = false, scrollAxes: Axis.Set = [], modifier: Modifier = Modifier, fixedWidth: Bool = false, flexibleWidthIdeal: Float? = nil, flexibleWidthMin: Float? = nil, flexibleWidthMax: Float? = nil, fixedHeight: Bool = false, flexibleHeightIdeal: Float? = nil, flexibleHeightMin: Float? = nil, flexibleHeightMax: Float? = nil, then: Modifier = Modifier, content: @Composable (Modifier) -> Void) {
+@Composable public func ComposeFlexibleContainer(axis: Axis? = nil, eraseAxis: Bool = false, scrollAxes: Axis.Set = [], modifier: Modifier = Modifier, fixedWidth: Bool = false, flexibleWidthIdeal: Float? = nil, flexibleWidthMin: Float? = nil, flexibleWidthMax: Float? = nil, fixedHeight: Bool = false, flexibleHeightIdeal: Float? = nil, flexibleHeightMin: Float? = nil, flexibleHeightMax: Float? = nil, then: Modifier = Modifier, initialContentFlexibleWidthMax: Float? = nil, content: @Composable (Modifier) -> Void) {
     // Where this container sits in its row or screen, and what the content of the container
     // that sat there before asked for. A container that starts from that is composed once
     // rather than twice: see FlexibleSite in FlexiblePropagation.kt
@@ -45,7 +62,7 @@ import androidx.compose.ui.Modifier
     let predicted = remember { FlexiblePredictions.get(site.hash) }
 
     // Use remembered flexible values to recompose on change
-    let contentFlexibleWidthMax = remember { mutableStateOf(flexibleMergedMax(flexibleWidthMax, predicted?.width)) }
+    let contentFlexibleWidthMax = remember { mutableStateOf(flexibleMergedMax(flexibleWidthMax ?? initialContentFlexibleWidthMax, predicted?.width)) }
     let contentFlexibleHeightMax = remember { mutableStateOf(flexibleMergedMax(flexibleHeightMax, predicted?.height)) }
 
     // What each axis asks of the enclosing container, told to it as soon as the content says
@@ -198,6 +215,7 @@ import androidx.compose.ui.Modifier
         // the correct layout before rendering in the content block below, so that its own children can distribute available space
         $0.set_flexibleWidthModifier(nil)
         $0.set_flexibleHeightModifier(nil)
+        $0.set_horizontalStackVerticalAlignmentKey(nil)
 
         // Set the 'flexibleWidth' and 'flexibleHeight' blocks to trigger a side effect to update our container's expansion state, which
         // can cause it to recompose and recalculate its own modifier. We must use `SideEffect` or the recomposition never happens

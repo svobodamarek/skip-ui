@@ -1,8 +1,8 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 #if SKIP
 import android.graphics.Typeface
+import androidx.core.content.res.ResourcesCompat
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -212,7 +212,7 @@ public struct Font : Hashable {
             } else {
                 android.util.Log.w("SkipUI", "unable to find font named: \(fontName) (\(name))")
             }
-        } else if let customTypeface = ctx.resources.getFont(fid) {
+        } else if let customTypeface = ResourcesCompat.getFont(ctx, fid) {
             fontFamily = FontFamily(customTypeface)
         } else {
             android.util.Log.w("SkipUI", "unable to find font named: \(name)")
@@ -477,7 +477,7 @@ public struct Font : Hashable {
         case .serif:
             return FontFamily.Serif
         case .rounded:
-            return FontFamily.Cursive
+            return FontFamily.SansSerif // FontFamily.Cursive used previously, but it isn't a good replacement for rounded
         case .monospaced:
             return FontFamily.Monospace
         }
@@ -485,20 +485,10 @@ public struct Font : Hashable {
     #endif
 }
 
+// SKIP @bridgeMembers
 public enum LegibilityWeight : Hashable {
     case regular
     case bold
 }
 
-#if !SKIP
-
-// Unneeded stubs:
-
-//@propertyWrapper public struct ScaledMetric<Value> : DynamicProperty where Value : BinaryFloatingPoint {
-//    public init(wrappedValue: Value, relativeTo textStyle: Font.TextStyle) { fatalError() }
-//    public init(wrappedValue: Value) { fatalError() }
-//    public var wrappedValue: Value { get { fatalError() } }
-//}
-
-#endif
 #endif

@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 #if SKIP
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -16,12 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
@@ -87,23 +83,27 @@ public struct LazyVStack : View, Renderable {
             // place in the item before learned (FlexibleSite in FlexiblePropagation.kt)
             EnvironmentValues.shared._flexibleSite?.itemRoots = true
             LogWatchScope(what: "lazy stack container content")
-            IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier) { _, safeAreaEdges in
+            // Rows stay composed behind the viewport and are prepared ahead of it: see LazyCacheWindow.kt
+            // `defaultScrollAnchor(.bottom)`: the list starts at its end. Started at its first
+            // row it composed a screen of its oldest rows, showed them for a moment, and
+            // composed the newest ones only when it was scrolled to the end afterwards. An
+            // index past the last row is brought back to it by the first measure, which
+            // then fills the viewport upward from there.
+            let startsAtEnd = EnvironmentValues.shared._defaultScrollAnchorIsBottom
+            let listState = rememberCachingLazyListState(initialFirstVisibleItemIndex = startsAtEnd ? 1000000000 : (isSearchable ? 1 : 0))
+            if startsAtEnd {
+                // A list that was composed empty: see positionEmptyListAtEnd in LazyCacheWindow.kt
+                positionEmptyListAtEnd(listState)
+            }
+            let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(listState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
+            let coroutineScope = rememberCoroutineScope()
+            if scrollAxes.contains(Axis.Set.vertical) {
+                PreferenceValues.shared.contribute(context: context, key: ToolbarPreferenceKey.self, value: ToolbarPreferences(scrollableState: listState, for: [ToolbarPlacement.bottomBar]))
+                PreferenceValues.shared.contribute(context: context, key: TabBarPreferenceKey.self, value: ToolbarBarPreferences(scrollableState: listState))
+            }
+            IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier, logTag: "LazyVStack") { _, _ in
                 LogWatchScope(what: "lazy stack safe area content")
                 // Integrate with our scroll-to-top and ScrollViewReader
-                // Rows stay composed behind the viewport and are prepared ahead of it: see LazyCacheWindow.kt
-                // `defaultScrollAnchor(.bottom)`: the list starts at its end. Started at its first
-                // row it composed a screen of its oldest rows, showed them for a moment, and
-                // composed the newest ones only when it was scrolled to the end afterwards. An
-                // index past the last row is brought back to it by the first measure, which
-                // then fills the viewport upward from there.
-                let startsAtEnd = EnvironmentValues.shared._defaultScrollAnchorIsBottom
-                let listState = rememberCachingLazyListState(initialFirstVisibleItemIndex = startsAtEnd ? 1000000000 : (isSearchable ? 1 : 0))
-                if startsAtEnd {
-                    // A list that was composed empty: see positionEmptyListAtEnd in LazyCacheWindow.kt
-                    positionEmptyListAtEnd(listState)
-                }
-                let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(listState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
-                let coroutineScope = rememberCoroutineScope()
                 PreferenceValues.shared.contribute(context: context, key: ScrollToTopPreferenceKey.self, value: ScrollToTopAction(key: listState) {
                     coroutineScope.launch {
                         listState.animateScrollToItem(0)
@@ -180,10 +180,6 @@ public struct LazyVStack : View, Renderable {
                     }
                 }
                 PreferenceValues.shared.contribute(context: context, key: ScrollToIDPreferenceKey.self, value: scrollToID)
-                if safeAreaEdges.contains(Edge.Set.bottom) {
-                    PreferenceValues.shared.contribute(context: context, key: ToolbarPreferenceKey.self, value: ToolbarPreferences(scrollableState: listState, for: [ToolbarPlacement.bottomBar]))
-                    PreferenceValues.shared.contribute(context: context, key: TabBarPreferenceKey.self, value: ToolbarBarPreferences(scrollableState: listState))
-                }
 
                 // `defaultScrollAnchor(.bottom)`: start at the end and stay there. The list keeps
                 // its first visible row in place, so content that grows below it, a new last row
@@ -266,19 +262,21 @@ public struct LazyVStack : View, Renderable {
                                     factory(objectsBinding, index, scopedContext).Render(context: scopedContext)
                                 }
                             },
-                            sectionHeader: { content in
+                            sectionHeader: { content, _ in
                                 for renderable in content {
                                     item {
                                         renderable.Render(context: context.content(scope: self))
                                     }
                                 }
+                                return max(1, content.size)
                             },
-                            sectionFooter: { content in
+                            sectionFooter: { content, _, _ in
                                 for renderable in content {
                                     item {
                                         renderable.Render(context: context.content(scope: self))
                                     }
                                 }
+                                return max(1, content.size)
                             }
                         )
                         if isSearchable {

@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 #if SKIP
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.RadialGradientShader
 import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.SweepGradientShader
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -141,13 +141,9 @@ public struct LinearGradient : ShapeStyle, Renderable {
 
     @Composable override func asBrush(opacity: Double, animationContext: ComposeContext?) -> Brush? {
         let stops = gradient.colorStops(opacity: opacity)
-        let rememberedOpacity = remember { mutableStateOf(opacity) }
-        let rememberedBrush = remember { mutableStateOf(LinearGradientShaderBrush(colorStops: stops, startPoint: startPoint, endPoint: endPoint)) }
-        if opacity != rememberedOpacity.value {
-            rememberedOpacity.value = opacity
-            rememberedBrush.value = LinearGradientShaderBrush(colorStops: stops, startPoint: startPoint, endPoint: endPoint)
+        return remember(gradient, startPoint, endPoint, opacity) {
+            LinearGradientShaderBrush(colorStops: stops, startPoint: startPoint, endPoint: endPoint)
         }
-        return rememberedBrush.value
     }
 
     private struct LinearGradientShaderBrush: ShaderBrush {
@@ -213,8 +209,9 @@ public struct EllipticalGradient : ShapeStyle, Renderable {
 
     @Composable override func asBrush(opacity: Double, animationContext: ComposeContext?) -> Brush? {
         let stops = gradient.colorStops(opacity: opacity)
-        let brush = remember { RadialGradientShaderBrush(colorStops: stops, center: center, startFraction: startFraction, endFraction: endFraction) }
-        return brush
+        return remember(gradient, center, startFraction, endFraction, opacity) {
+            RadialGradientShaderBrush(colorStops: stops, center: center, startFraction: startFraction, endFraction: endFraction)
+        }
     }
 
     private struct RadialGradientShaderBrush: ShaderBrush {
@@ -282,8 +279,9 @@ public struct RadialGradient : ShapeStyle, Renderable {
         let start = with(density) { startRadius.dp.toPx() }
         let end = with(density) { endRadius.dp.toPx() }
         let stops = gradient.colorStops(opacity: opacity)
-        let brush = remember { RadialGradientShaderBrush(colorStops: stops, center: center, startRadius: start, endRadius: end) }
-        return brush
+        return remember(gradient, center, start, end, opacity) {
+            RadialGradientShaderBrush(colorStops: stops, center: center, startRadius: start, endRadius: end)
+        }
     }
 
     private struct RadialGradientShaderBrush: ShaderBrush {
@@ -305,32 +303,74 @@ public struct RadialGradient : ShapeStyle, Renderable {
     #endif
 }
 
-public struct AngularGradient : ShapeStyle {
-    @available(*, unavailable)
-    public init(gradient: Gradient, center: UnitPoint, startAngle: Angle = .zero, endAngle: Angle = .zero) {
+// SKIP @bridge
+public struct AngularGradient : ShapeStyle, Renderable {
+    let gradient: Gradient
+    let center: UnitPoint
+    let startAngle: Angle
+    let endAngle: Angle
+
+    public init(gradient: Gradient, center: UnitPoint, startAngle: Angle = .zero, endAngle: Angle = .degrees(360)) {
+        self.gradient = gradient
+        self.center = center
+        self.startAngle = startAngle
+        self.endAngle = endAngle
     }
 
-    @available(*, unavailable)
     public init(colors: [Color], center: UnitPoint, startAngle: Angle, endAngle: Angle) {
+        self.init(gradient: Gradient(colors: colors), center: center, startAngle: startAngle, endAngle: endAngle)
     }
 
-    @available(*, unavailable)
     public init(stops: [Gradient.Stop], center: UnitPoint, startAngle: Angle, endAngle: Angle) {
+        self.init(gradient: Gradient(stops: stops), center: center, startAngle: startAngle, endAngle: endAngle)
     }
 
-    @available(*, unavailable)
     public init(gradient: Gradient, center: UnitPoint, angle: Angle = .zero) {
+        self.init(gradient: gradient, center: center, startAngle: angle, endAngle: Angle(radians: angle.radians + 2.0 * Double.pi))
     }
 
-    @available(*, unavailable)
     public init(colors: [Color], center: UnitPoint, angle: Angle = .zero) {
+        self.init(gradient: Gradient(colors: colors), center: center, angle: angle)
     }
 
-    @available(*, unavailable)
     public init(stops: [Gradient.Stop], center: UnitPoint, angle: Angle = .zero) {
+        self.init(gradient: Gradient(stops: stops), center: center, angle: angle)
     }
 
-    #if !SKIP
+    // SKIP @bridge
+    public init(colors: [Color], locations: [CGFloat], centerX: CGFloat, centerY: CGFloat, startAngle: Double, endAngle: Double) {
+        let stops = zip(colors, locations).map { Gradient.Stop(color: $0.0, location: $0.1) }
+        self.gradient = Gradient(stops: stops)
+        self.center = UnitPoint(x: centerX, y: centerY)
+        self.startAngle = .radians(startAngle)
+        self.endAngle = .radians(endAngle)
+    }
+
+    #if SKIP
+    @Composable override func Render(context: ComposeContext) {
+        let modifier = context.modifier.background(asBrush(opacity: 1.0, animationContext: nil)!).fillSize()
+        Box(modifier: modifier)
+    }
+
+    // MARK: - ShapeStyle
+
+    @Composable override func asBrush(opacity: Double, animationContext: ComposeContext?) -> Brush? {
+        let stops = gradient.colorStops(opacity: opacity)
+        return remember(gradient, center, startAngle, endAngle, opacity) {
+            SweepGradientShaderBrush(colorStops: stops, center: center)
+        }
+    }
+
+    private struct SweepGradientShaderBrush: ShaderBrush {
+        let colorStops: kotlin.collections.List<Pair<Float, androidx.compose.ui.graphics.Color>>
+        let center: UnitPoint
+
+        override func createShader(size: androidx.compose.ui.geometry.Size) -> Shader {
+            let center = Offset(x: size.width * Float(center.x), y: size.height * Float(center.y))
+            return SweepGradientShader(center: center, colors: colorStops.map { $0.second }, colorStops: colorStops.map { $0.first })
+        }
+    }
+    #else
     public var body: some View {
         stubView()
     }
@@ -380,34 +420,28 @@ extension ShapeStyle where Self == EllipticalGradient {
 }
 
 extension ShapeStyle where Self == AngularGradient {
-    @available(*, unavailable)
     public static func angularGradient(_ gradient: Gradient, center: UnitPoint, startAngle: Angle, endAngle: Angle) -> AngularGradient {
-        fatalError()
+        return AngularGradient(gradient: gradient, center: center, startAngle: startAngle, endAngle: endAngle)
     }
 
-    @available(*, unavailable)
     public static func angularGradient(colors: [Color], center: UnitPoint, startAngle: Angle, endAngle: Angle) -> AngularGradient {
-        fatalError()
+        return AngularGradient(colors: colors, center: center, startAngle: startAngle, endAngle: endAngle)
     }
 
-    @available(*, unavailable)
     public static func angularGradient(stops: [Gradient.Stop], center: UnitPoint, startAngle: Angle, endAngle: Angle) -> AngularGradient {
-        fatalError()
+        return AngularGradient(stops: stops, center: center, startAngle: startAngle, endAngle: endAngle)
     }
 
-    @available(*, unavailable)
     public static func conicGradient(_ gradient: Gradient, center: UnitPoint, angle: Angle = .zero) -> AngularGradient {
-        fatalError()
+        return AngularGradient(gradient: gradient, center: center, angle: angle)
     }
 
-    @available(*, unavailable)
     public static func conicGradient(colors: [Color], center: UnitPoint, angle: Angle = .zero) -> AngularGradient {
-        fatalError()
+        return AngularGradient(colors: colors, center: center, angle: angle)
     }
 
-    @available(*, unavailable)
     public static func conicGradient(stops: [Gradient.Stop], center: UnitPoint, angle: Angle = .zero) -> AngularGradient {
-        fatalError()
+        return AngularGradient(stops: stops, center: center, angle: angle)
     }
 }
 

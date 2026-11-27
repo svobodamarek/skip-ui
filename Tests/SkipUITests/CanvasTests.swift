@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 import SwiftUI
 import XCTest
 import OSLog
@@ -53,6 +52,19 @@ final class CanvasTests: XCSnapshotTestCase {
         0 0 C C 6 6 6 6 C C 0 0
         0 0 C C 6 8 8 6 C C 0 0
         0 0 C C 6 8 8 6 C C 0 0
+        0 0 C C 6 6 6 6 C C 0 0
+        0 0 C C C C C C C C 0 0
+        0 0 C C C C C C C C 0 0
+        0 0 0 0 0 0 0 0 0 0 0 0
+        0 0 0 0 0 0 0 0 0 0 0 0
+        """, robolectric: """
+        0 0 0 0 0 0 0 0 0 0 0 0
+        0 0 0 0 0 0 0 0 0 0 0 0
+        0 0 C C C C C C C C 0 0
+        0 0 C C C C C C C C 0 0
+        0 0 C C 6 6 6 6 C C 0 0
+        0 0 C C 6 878787 878787 6 C C 0 0
+        0 0 C C 6 878787 878787 6 C C 0 0
         0 0 C C 6 6 6 6 C C 0 0
         0 0 C C C C C C C C 0 0
         0 0 C C C C C C C C 0 0

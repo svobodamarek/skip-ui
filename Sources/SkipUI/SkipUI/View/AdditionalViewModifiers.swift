@@ -1,20 +1,24 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 import Foundation
 #if SKIP
+import SkipModel
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +32,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
@@ -36,6 +41,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.boundsInRoot
@@ -49,7 +57,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 #elseif canImport(CoreGraphics)
 import struct CoreGraphics.CGAffineTransform
 import struct CoreGraphics.CGFloat
@@ -259,8 +271,13 @@ extension View {
     // SKIP @bridge
     public func blur(radius: CGFloat, opaque: Bool = false) -> any View {
         #if SKIP
+        // Animatable modifiers begin by capturing the read cursor: arguments are evaluated
+        // before the call, so a tracked-state read in the caller's value expression has just
+        // recorded the transaction that wrote it. This pairs each modifier with the
+        // `withAnimation` scope (if any) that changed its inputs — no transpiler involvement.
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedRadius = Float(radius).asAnimatable(context: context).value
+            let animatedRadius = Float(radius).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.blur(radiusX: animatedRadius.dp, radiusY: animatedRadius.dp, edgeTreatment: BlurredEdgeTreatment.Unbounded)
         })
         #else
@@ -280,8 +297,9 @@ extension View {
     // SKIP @bridge
     public func brightness(_ amount: Double) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedAmount = Float(amount).asAnimatable(context: context).value
+            let animatedAmount = Float(amount).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.then(BrightnessModifier(amount: Double(animatedAmount)))
         })
         #else
@@ -436,8 +454,9 @@ extension View {
     // SKIP @bridge
     public func contrast(_ amount: Double) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedAmount = Float(amount).asAnimatable(context: context).value
+            let animatedAmount = Float(amount).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.then(ContrastModifier(amount: Double(animatedAmount)))
         })
         #else
@@ -547,14 +566,44 @@ extension View {
         return self
     }
 
-    @available(*, unavailable)
-    public func fixedSize(horizontal: Bool, vertical: Bool) -> some View {
+    // SKIP @bridge
+    public func fixedSize(horizontal: Bool, vertical: Bool) -> any View {
+        #if SKIP
+        guard horizontal || vertical else {
+            return self
+        }
+        // Fix an axis to the content's ideal size by measuring it unbounded on that axis, mirroring
+        // SwiftUI's fixedSize (the view is proposed its ideal size and won't be compressed/truncated).
+        // A non-fixed axis is left untouched so the flexible-width layout system still governs it.
+        // The content is rendered without the parent's flexible layout on a fixed axis, so it does not
+        // report itself as filling and the parent stack gives its free space to other children instead.
+        return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
+            var context = context
+            if horizontal {
+                context.modifier = context.modifier.wrapContentWidth(unbounded: true)
+            }
+            if vertical {
+                context.modifier = context.modifier.wrapContentHeight(unbounded: true)
+            }
+            EnvironmentValues.shared.setValues {
+                if horizontal {
+                    $0.set_flexibleWidth(nil)
+                }
+                if vertical {
+                    $0.set_flexibleHeight(nil)
+                }
+                return ComposeResult.ok
+            } in: {
+                renderable.Render(context: context)
+            }
+        })
+        #else
         return self
+        #endif
     }
 
-    @available(*, unavailable)
-    public func fixedSize() -> some View {
-        return self
+    public func fixedSize() -> any View {
+        return fixedSize(horizontal: true, vertical: true)
     }
 
     // SKIP @bridge
@@ -606,8 +655,9 @@ extension View {
 
     public func frame(width: CGFloat? = nil, height: CGFloat? = nil, alignment: Alignment = .center) -> some View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
-            let animatable = (Float(width ?? 0.0), Float(height ?? 0.0)).asAnimatable(context: context)
+            let animatable = (Float(width ?? 0.0), Float(height ?? 0.0)).asAnimatable(context: context, animTx: animTx)
             FrameLayout(content: renderable, context: context, width: width == nil ? nil : Double(animatable.value.0), height: height == nil ? nil : Double(animatable.value.1), alignment: alignment)
         })
         #else
@@ -638,8 +688,9 @@ extension View {
     // SKIP @bridge
     public func grayscale(_ amount: Double) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedAmount = Float(amount).asAnimatable(context: context).value
+            let animatedAmount = Float(amount).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.then(GrayscaleModifier(amount: Double(animatedAmount)))
         })
         #else
@@ -698,8 +749,9 @@ extension View {
 
     public func hueRotation(_ angle: Angle) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedDegrees = Float(angle.degrees).asAnimatable(context: context).value
+            let animatedDegrees = Float(angle.degrees).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.then(HueRotationModifier(degrees: Double(animatedDegrees)))
         })
         #else
@@ -845,9 +897,10 @@ extension View {
     // SKIP @bridge
     public func offset(x: CGFloat = 0.0, y: CGFloat = 0.0) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier {
             let density = LocalDensity.current
-            let animatable = (Float(x), Float(y)).asAnimatable(context: $0)
+            let animatable = (Float(x), Float(y)).asAnimatable(context: $0, animTx: animTx)
             let offsetPx = with(density) {
                 IntOffset(animatable.value.0.dp.roundToPx(), animatable.value.1.dp.roundToPx())
             }
@@ -1089,6 +1142,48 @@ extension View {
         #endif
     }
 
+
+    // SKIP @bridge
+    public func androidVerticalOverscrollPullDown(
+        isEnabled: Bool,
+        onPull: @escaping (CGFloat) -> Void,
+        onEnd: @escaping () -> Void
+    ) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
+            let enabledState = rememberUpdatedState(isEnabled)
+            let onPullState = rememberUpdatedState(onPull)
+            let onEndState = rememberUpdatedState(onEnd)
+            let density = LocalDensity.current
+            let connection = remember {
+                AndroidVerticalOverscrollPullDownConnection(
+                    isEnabled: {
+                        enabledState.value
+                    },
+                    onPullPx: { pullPx in
+                        let pullDp = with(density) { pullPx.toDp() }
+                        onPullState.value(CGFloat(pullDp.value))
+                    },
+                    onEnd: {
+                        onEndState.value()
+                    }
+                )
+            }
+
+            var context = context
+            context.modifier = context.modifier.nestedScroll(connection)
+            // Android's stretch overscroll consumes the edge drag before the
+            // parent nested-scroll connection can use it for sheet handoff.
+            // SKIP INSERT: val providedOverscrollFactory = LocalOverscrollFactory provides null
+            CompositionLocalProvider(providedOverscrollFactory) {
+                renderable.Render(context: context)
+            }
+        })
+        #else
+        return self
+        #endif
+    }
+
     @available(*, unavailable)
     public func onHover(perform action: @escaping (Bool) -> Void) -> some View {
         return self
@@ -1097,9 +1192,20 @@ extension View {
     // SKIP @bridge
     public func opacity(_ opacity: Double) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatable = Float(opacity).asAnimatable(context: context)
-            return context.modifier.graphicsLayer { alpha = animatable.value }
+            let animatable = Float(opacity).asAnimatable(context: context, animTx: animTx)
+            return context.modifier.then(OpacityModifier(opacity: animatable.value))
+        })
+        #else
+        return self
+        #endif
+    }
+
+    public func overlay(_ overlay: any View, alignment: Alignment = .center) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
+            OverlayLayout(content: renderable, context: context, overlay: overlay, alignment: alignment)
         })
         #else
         return self
@@ -1107,14 +1213,7 @@ extension View {
     }
 
     public func overlay(alignment: Alignment = .center, @ViewBuilder content: () -> any View) -> any View {
-        #if SKIP
-        let overlay = content()
-        return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
-            OverlayLayout(content: renderable, context: context, overlay: overlay, alignment: alignment)
-        })
-        #else
-        return self
-        #endif
+        return overlay(content(), alignment: alignment)
     }
 
     // SKIP @bridge
@@ -1190,9 +1289,10 @@ extension View {
     // SKIP @bridge
     public func position(x: CGFloat = 0.0, y: CGFloat = 0.0) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { renderable, context in
             let density = LocalDensity.current
-            let animatable = (Float(x), Float(y)).asAnimatable(context: context)
+            let animatable = (Float(x), Float(y)).asAnimatable(context: context, animTx: animTx)
             let positionPx = with(density) {
                 IntOffset(animatable.value.0.dp.roundToPx(), animatable.value.1.dp.roundToPx())
             }
@@ -1239,8 +1339,9 @@ extension View {
 
     public func rotationEffect(_ angle: Angle) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatable = Float(angle.degrees).asAnimatable(context: context)
+            let animatable = Float(angle.degrees).asAnimatable(context: context, animTx: animTx)
             return context.modifier.rotate(animatable.value)
         })
         #else
@@ -1250,8 +1351,9 @@ extension View {
 
     public func rotationEffect(_ angle: Angle, anchor: UnitPoint) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatable = Float(angle.degrees).asAnimatable(context: context)
+            let animatable = Float(angle.degrees).asAnimatable(context: context, animTx: animTx)
             return context.modifier.graphicsLayer(
                 transformOrigin: TransformOrigin(pivotFractionX: Float(anchor.x), pivotFractionY: Float(anchor.y)),
                 rotationZ: animatable.value
@@ -1269,8 +1371,9 @@ extension View {
 
     public func rotation3DEffect(_ angle: Angle, axis: (x: CGFloat, y: CGFloat, z: CGFloat), anchor: UnitPoint = .center, anchorZ: CGFloat = 0.0, perspective: CGFloat = 1.0) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatable = Float(angle.degrees).asAnimatable(context: context)
+            let animatable = Float(angle.degrees).asAnimatable(context: context, animTx: animTx)
             // Try to approximate SwiftUI's perspective adaptation to view size
             let size = remember { mutableStateOf(IntSize.Zero) }
             let dimension = max(size.value.width * axis.y, size.value.height * axis.x)
@@ -1302,8 +1405,9 @@ extension View {
     // SKIP @bridge
     public func saturation(_ amount: Double) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatedAmount = Float(amount).asAnimatable(context: context).value
+            let animatedAmount = Float(amount).asAnimatable(context: context, animTx: animTx).value
             return context.modifier.then(SaturationModifier(amount: Double(animatedAmount)))
         })
         #else
@@ -1331,8 +1435,9 @@ extension View {
 
     public func scaleEffect(x: CGFloat = 1.0, y: CGFloat = 1.0, anchor: UnitPoint = .center) -> any View {
         #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
         return ModifiedContent(content: self, modifier: RenderModifier { context in
-            let animatable = (Float(x), Float(y)).asAnimatable(context: context)
+            let animatable = (Float(x), Float(y)).asAnimatable(context: context, animTx: animTx)
             return context.modifier.graphicsLayer(
                 transformOrigin: TransformOrigin(pivotFractionX: Float(anchor.x), pivotFractionY: Float(anchor.y)),
                 scaleX: animatable.value.0,
@@ -1347,6 +1452,49 @@ extension View {
     // SKIP @bridge
     public func scaleEffect(x: CGFloat = 1.0, y: CGFloat = 1.0, anchorX: CGFloat, anchorY: CGFloat) -> any View {
         return scaleEffect(x: x, y: y, anchor: UnitPoint(x: anchorX, y: anchorY))
+    }
+
+    /// Applies scale and translation in one compositor layer without changing layout position.
+    ///
+    /// Use this for native-backed content whose pixels should move without relocating its
+    /// Compose layout node. Translation values use SwiftUI points and are converted to pixels.
+    // SKIP @bridge
+    public func compositorTransform(
+        scaleX: CGFloat,
+        scaleY: CGFloat,
+        translationX: CGFloat,
+        translationY: CGFloat,
+        anchorX: CGFloat,
+        anchorY: CGFloat
+    ) -> any View {
+        #if SKIP
+        let animTx = StateTracking.captureLastReadAndClear()
+        return ModifiedContent(content: self, modifier: RenderModifier { context in
+            let animatedScale = (Float(scaleX), Float(scaleY)).asAnimatable(
+                context: context,
+                animTx: animTx
+            )
+            let animatedTranslation = (Float(translationX), Float(translationY)).asAnimatable(
+                context: context,
+                animTx: animTx
+            )
+            let density = LocalDensity.current
+            let translationXPixels = with(density) { animatedTranslation.value.0.dp.toPx() }
+            let translationYPixels = with(density) { animatedTranslation.value.1.dp.toPx() }
+            return context.modifier.graphicsLayer(
+                transformOrigin: TransformOrigin(
+                    pivotFractionX: Float(anchorX),
+                    pivotFractionY: Float(anchorY)
+                ),
+                scaleX: animatedScale.value.0,
+                scaleY: animatedScale.value.1,
+                translationX: translationXPixels,
+                translationY: translationYPixels
+            )
+        })
+        #else
+        return self
+        #endif
     }
 
     @available(*, unavailable)
@@ -1373,9 +1521,51 @@ extension View {
         #endif
     }
 
-    @available(*, unavailable)
-    public func statusBarHidden(_ hidden: Bool = true) -> some View {
+    // SKIP @bridge
+    public func statusBarHidden(_ hidden: Bool = true) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: SideEffectModifier { _ in
+            DisposableEffect(hidden) {
+                let statusBars: Int = androidx.core.view.WindowInsetsCompat.Type.statusBars()
+                // This flag makes status bar show/hide animation smooth
+                // It also fixes the status bar state when resuming the app from background
+                let showTransientBarsBySwipe: Int = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                var effectDecorView: android.view.View? = nil
+                if let activity = UIApplication.shared.androidActivity {
+                    let decorView = activity.window.decorView
+                    effectDecorView = decorView
+                    ViewCompat.setOnApplyWindowInsetsListener(decorView) { view, windowInsets in
+                        if hidden, windowInsets.isVisible(statusBars) {
+                            let insetsController = WindowCompat.getInsetsController(activity.window, decorView)
+                            insetsController.systemBarsBehavior = showTransientBarsBySwipe
+                            insetsController.hide(statusBars)
+                        }
+                        return ViewCompat.onApplyWindowInsets(view, windowInsets)
+                    }
+                    let insetsController = WindowCompat.getInsetsController(activity.window, decorView)
+                    insetsController.systemBarsBehavior = showTransientBarsBySwipe
+                    if hidden {
+                        insetsController.hide(statusBars)
+                    } else {
+                        insetsController.show(statusBars)
+                    }
+                }
+                onDispose {
+                    if let effectDecorView {
+                        ViewCompat.setOnApplyWindowInsetsListener(effectDecorView, nil)
+                    }
+                    if hidden, let activity = UIApplication.shared.androidActivity {
+                        let insetsController = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                        insetsController.systemBarsBehavior = showTransientBarsBySwipe
+                        insetsController.show(statusBars)
+                    }
+                }
+            }
+            return ComposeResult.ok
+        })
+        #else
         return self
+        #endif
     }
 
     @available(*, unavailable)
@@ -1400,8 +1590,13 @@ extension View {
         #if SKIP
         return ModifiedContent(content: self, modifier: SideEffectModifier { _ in
             let handler = rememberUpdatedState(action)
-            LaunchedEffect(value) {
-                handler.value()
+            DisposableEffect(value) {
+                let task = Task(priority: priority) {
+                    handler.value()
+                }
+                onDispose {
+                    task.cancel()
+                }
             }
             return ComposeResult.ok
         })
@@ -1410,20 +1605,24 @@ extension View {
         #endif
     }
 
+    /// Starts native work and cancels it when its identity changes or the view is removed.
+    /// The bridged action installs `onCancel` synchronously before returning.
     // SKIP @bridge
     public func task(id value: Any, bridgedAction: @escaping (CompletionHandler) -> Void) -> any View {
         #if SKIP
         return ModifiedContent(content: self, modifier: SideEffectModifier { _ in
             let actionState = rememberUpdatedState(bridgedAction)
-            LaunchedEffect(value) {
-                kotlinx.coroutines.suspendCancellableCoroutine { continuation in
-                    let completionHandler = CompletionHandler({
-                        do { continuation.resume(Unit, nil) } catch {}
-                    })
-                    continuation.invokeOnCancellation { _ in
-                        completionHandler.onCancel?()
-                    }
-                    actionState.value(completionHandler)
+            DisposableEffect(value) {
+                // The bridge starts its own Swift Task. A second, suspended Skip Task
+                // would not forward cooperative cancellation to a Kotlin continuation.
+                // Effect setup and disposal are serialized, so the callback is installed
+                // before disposal can request cancellation, even for immediate removal.
+                let completionHandler = CompletionHandler({})
+                actionState.value(completionHandler)
+                onDispose {
+                    let onCancel = completionHandler.onCancel
+                    completionHandler.onCancel = nil
+                    onCancel?()
                 }
             }
             return ComposeResult.ok
@@ -1527,6 +1726,36 @@ final class AspectRatioModifier: RenderModifier {
     }
 }
 
+final class BadgeModifier: RenderModifier {
+    let badge: Text?
+    let prominence: BadgeProminence?
+    /// A tab's count, read by the tab bar where it draws the badge
+    /// (`badge(bridgedLiveCount:)`).
+    let liveCount: (() -> Int)?
+
+    init(badge: Text? = nil, prominence: BadgeProminence? = nil, liveCount: (() -> Int)? = nil) {
+        self.badge = badge
+        self.prominence = prominence
+        self.liveCount = liveCount
+        super.init()
+    }
+
+    static func combined(for renderable: Renderable) -> BadgeModifier {
+        var badge: Text? = nil
+        var prominence: BadgeProminence? = nil
+        var liveCount: (() -> Int)? = nil
+        renderable.forEachModifier {
+            if let badgeModifier = $0 as? BadgeModifier {
+                badge = badge ?? badgeModifier.badge
+                prominence = prominence ?? badgeModifier.prominence
+                liveCount = liveCount ?? badgeModifier.liveCount
+            }
+            return nil
+        }
+        return BadgeModifier(badge: badge, prominence: prominence, liveCount: liveCount)
+    }
+}
+
 final class DisabledModifier: EnvironmentModifier {
     let disabled: Bool
 
@@ -1534,7 +1763,32 @@ final class DisabledModifier: EnvironmentModifier {
         self.disabled = disabled
         super.init()
         self.action = {
-            $0.setisEnabled(!disabled)
+            $0.setisEnabled($0.isEnabled && !disabled)
+            return ComposeResult.ok
+        }
+    }
+}
+
+extension View {
+    /// When `true`, SkipUI's ``Image`` / ``AsyncImage`` use Coil's ``SubcomposeAsyncImage`` (slower; avoids first-frame `Empty` state with cached images). Default is `false.
+    // SKIP @bridge
+    public func subcomposeAsyncImage(_ enabled: Bool = true) -> any View {
+        #if SKIP
+        return ModifiedContent(content: self, modifier: SubcomposeAsyncImageModifier(enabled))
+        #else
+        return self
+        #endif
+    }
+}
+
+final class SubcomposeAsyncImageModifier: EnvironmentModifier {
+    let enabled: Bool
+
+    init(_ enabled: Bool) {
+        self.enabled = enabled
+        super.init()
+        self.action = {
+            $0.set_subcomposeAsyncImage(enabled)
             return ComposeResult.ok
         }
     }
@@ -1547,12 +1801,22 @@ final class PaddingModifier: RenderModifier {
         self.insets = insets
         super.init(role: .spacing)
         self.action = { renderable, context in
+            let topAnim = Float(insets.top).asAnimatable(context: context)
+            let leadingAnim = Float(insets.leading).asAnimatable(context: context)
+            let bottomAnim = Float(insets.bottom).asAnimatable(context: context)
+            let trailingAnim = Float(insets.trailing).asAnimatable(context: context)
+            let animatedInsets = EdgeInsets(
+                top: CGFloat(topAnim.value),
+                leading: CGFloat(leadingAnim.value),
+                bottom: CGFloat(bottomAnim.value),
+                trailing: CGFloat(trailingAnim.value)
+            )
             let stripped = renderable.strip()
             if (stripped is LazyVGrid || stripped is LazyHGrid || stripped is LazyVStack || stripped is LazyHStack)
                 && renderable.forEachModifier(perform: { $0.role == .spacing ? true : nil }) == nil {
                 // Certain views apply their padding themselves
                 EnvironmentValues.shared.setValues {
-                    $0.set_contentPadding(insets)
+                    $0.set_contentPadding(animatedInsets)
                     return ComposeResult.ok
                 } in: {
                     renderable.Render(context: context)
@@ -1570,7 +1834,7 @@ final class PaddingModifier: RenderModifier {
                 // inset, which a modifier cannot express.
                 renderable.Render(context: context.content(modifier: context.modifier.padding(start: insets.leading.dp, top: insets.top.dp, end: insets.trailing.dp, bottom: insets.bottom.dp)))
             } else {
-                PaddingLayout(content: renderable, padding: insets, context: context)
+                PaddingLayout(content: renderable, padding: animatedInsets, context: context)
             }
         }
     }
@@ -1713,6 +1977,58 @@ final class AnimatedBorderModifier: RenderModifier {
         content.Render(context: context)
     }
 }
+
+#if SKIP
+final class AndroidVerticalOverscrollPullDownConnection: NestedScrollConnection {
+    let isEnabled: () -> Bool
+    let onPullPx: (Float) -> Void
+    let onEnd: () -> Void
+
+    var accumulatedPullPx = Float(0.0)
+
+    init(
+        isEnabled: @escaping () -> Bool,
+        onPullPx: @escaping (Float) -> Void,
+        onEnd: @escaping () -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.onPullPx = onPullPx
+        self.onEnd = onEnd
+    }
+
+    override func onPreScroll(available: Offset, source: NestedScrollSource) -> Offset {
+        guard source == NestedScrollSource.Drag, isEnabled(), accumulatedPullPx > Float(0.0) else {
+            return Offset.Zero
+        }
+
+        let previousPullPx = accumulatedPullPx
+        accumulatedPullPx = max(Float(0.0), accumulatedPullPx + available.y)
+        onPullPx(accumulatedPullPx)
+        return Offset(x: Float(0.0), y: accumulatedPullPx - previousPullPx)
+    }
+
+    override func onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) -> Offset {
+        guard source == NestedScrollSource.Drag, isEnabled(), available.y > Float(0.0) else {
+            return Offset.Zero
+        }
+
+        accumulatedPullPx += available.y
+        onPullPx(accumulatedPullPx)
+        return Offset(x: Float(0.0), y: available.y)
+    }
+
+    // Keep pull state and callbacks on the UI thread when this async override is transpiled.
+    @MainActor override func onPostFling(consumed: Velocity, available: Velocity) async -> Velocity {
+        guard accumulatedPullPx > Float(0.0) else {
+            return Velocity.Zero
+        }
+
+        accumulatedPullPx = Float(0.0)
+        onEnd()
+        return Velocity(x: Float(0.0), y: available.y)
+    }
+}
+#endif
 
 #endif
 #endif

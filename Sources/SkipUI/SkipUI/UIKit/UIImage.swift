@@ -1,19 +1,38 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 import Foundation
 #if SKIP
-import android.content.Context
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import java.nio.ByteBuffer
-import android.graphics.Bitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 #endif
 
 // SKIP @bridge
 public class UIImage {
     #if SKIP
     let bitmap: Bitmap?
+
+    private static func decodeBitmapFromData(bytes: kotlin.ByteArray) -> Bitmap? {
+        if Build.VERSION.SDK_INT >= Build.VERSION_CODES.P {
+            let source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+            return ImageDecoder.decodeBitmap(source)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
+    private static func decodeBitmapFromUri(contentResolver: ContentResolver, uri: Uri) -> Bitmap? {
+        if Build.VERSION.SDK_INT >= Build.VERSION_CODES.P {
+            let source = ImageDecoder.createSource(contentResolver, uri)
+            return ImageDecoder.decodeBitmap(source)
+        }
+        return contentResolver.openInputStream(uri)?.use { stream in BitmapFactory.decodeStream(stream) }
+    }
     #endif
 
     @available(*, unavailable)
@@ -80,13 +99,40 @@ public class UIImage {
     public func prepareForDisplay(completionHandler: @escaping (UIImage?) -> Void) {
         fatalError()
     }
-    @available(*, unavailable)
+    
     public func preparingThumbnail(of size: CGSize) -> UIImage? {
-        fatalError()
+        #if SKIP
+        if let bitmap {
+            let newBitmap = Bitmap.createScaledBitmap(bitmap, Int(size.width), Int(size.height), true)
+            return UIImage(bitmap: newBitmap, scale: 1.0)
+        }
+        #endif
+        return nil
     }
+    
+    // SKIP @bridge
+    public func preparingThumbnail(width: CGFloat, height: CGFloat) -> UIImage? {
+        return preparingThumbnail(of: .init(width: width, height: height))
+    }
+    
     @available(*, unavailable)
     public func prepareThumbnail(of size: CGSize, completionHandler: @escaping (UIImage?) -> Void) {
         fatalError()
+    }
+
+    public func byPreparingThumbnail(ofSize size: CGSize) async -> UIImage? {
+        #if SKIP
+        // SKIP NOWARN
+        return await withContext(Dispatchers.Default) {
+            preparingThumbnail(of: size)
+        }
+        #endif
+        return nil
+    }
+    
+    // SKIP @bridge
+    public func byPreparingThumbnail(width: CGFloat, height: CGFloat) async -> UIImage? {
+        return await byPreparingThumbnail(ofSize: .init(width: width, height: height))
     }
 
     public init?(contentsOfFile path: String) {
@@ -94,13 +140,13 @@ public class UIImage {
         do {
             let contentResolver = ProcessInfo.processInfo.androidContext.getContentResolver()
             let uri = Uri.parse(path)
-            let source = ImageDecoder.createSource(contentResolver, uri)
             
-            guard let bitmap = ImageDecoder.decodeBitmap(source) else {
+            guard let bitmap = Self.decodeBitmapFromUri(contentResolver: contentResolver, uri: uri) else {
                 return nil
             }
             
             self.bitmap = bitmap
+            self.size = .init(width: Double(bitmap.getWidth()), height: Double(bitmap.getHeight()))
         } catch {
             android.util.Log.w("SkipUI", "Error initializing UIImage from contentsOfFile", error as? Throwable)
             return nil
@@ -118,14 +164,13 @@ public class UIImage {
         #if SKIP
         do {
             let bytes = data.kotlin(nocopy: true)
-            let source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
             
-            guard let bitmap = ImageDecoder.decodeBitmap(source) else {
+            guard let bitmap = Self.decodeBitmapFromData(bytes: bytes) else {
                 return nil
             }
             
             self.bitmap = bitmap
-            
+            self.size = .init(width: Double(bitmap.getWidth()), height: Double(bitmap.getHeight()))
         } catch {
             android.util.Log.w("SkipUI", "Error initializing UIImage from data", error as? Throwable)
             return nil
@@ -138,6 +183,14 @@ public class UIImage {
     public static func bridgedInit(data: Data, scale: CGFloat) -> UIImage? {
         return UIImage(data: data, scale: scale)
     }
+    
+    #if SKIP
+    private init(bitmap: Bitmap, scale: CGFloat) {
+        self.bitmap = bitmap
+        self.size = .init(width: Double(bitmap.getWidth()), height: Double(bitmap.getHeight()))
+        self.scale = scale
+    }
+    #endif
 
     @available(*, unavailable)
     public struct UIImageReader {
@@ -213,11 +266,18 @@ public class UIImage {
 
     // SKIP @bridge
     public let scale: CGFloat
-
-    @available(*, unavailable)
-    public var size: CGSize {
-        fatalError()
+    
+    public private(set) var size: CGSize = .zero
+    
+    // SKIP @bridge
+    public var bridgedWidth: CGFloat {
+        return size.width
     }
+    // SKIP @bridge
+    public var bridgedHeight: CGFloat {
+        return size.height
+    }
+    
     @available(*, unavailable)
     public var imageOrientation: Any {
         fatalError()

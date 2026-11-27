@@ -1,10 +1,11 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if SKIP
+import android.util.Log
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,9 +143,9 @@ private func flexibleLayoutFloat(_ value: CGFloat?) -> Float? {
 }
 
 /// Layout the given view to ignore the given safe areas.
-@Composable func IgnoresSafeAreaLayout(content: Renderable, context: ComposeContext, expandInto: Edge.Set) {
+@Composable func IgnoresSafeAreaLayout(content: Renderable, context: ComposeContext, expandInto: Edge.Set, logTag: String = "") {
     ComposeContainer(modifier: context.modifier) { modifier in
-        IgnoresSafeAreaLayout(expandInto: expandInto, modifier: modifier) { _, _ in
+        IgnoresSafeAreaLayout(expandInto: expandInto, checkEdges: expandInto, modifier: modifier, logTag: logTag) { _, _ in
             content.Render(context.content())
         }
     }
@@ -156,10 +157,38 @@ private func flexibleLayoutFloat(_ value: CGFloat?) -> Float? {
 ///     the given closure as a pixel rect.
 /// - Parameter checkEdges: Which edges to check to see if we're against a safe area. Any matching edges will be
 ///     passed to the given closure.
-@Composable func IgnoresSafeAreaLayout(expandInto: Edge.Set, checkEdges: Edge.Set = [], modifier: Modifier = Modifier, target: @Composable (IntRect, Edge.Set) -> Void) {
+/// - Parameter bottomAdjacencyTolerancePx: Distance from the bottom safe boundary still considered adjacent.
+/// - Parameter logTag: When non-empty, emits Android ``Log`` lines with tag `SkipUI.ISAL.<logTag>` (e.g. filter logcat `SkipUI.ISAL.List`).
+@Composable func IgnoresSafeAreaLayout(expandInto: Edge.Set, checkEdges: Edge.Set = [], modifier: Modifier = Modifier, bottomAdjacencyTolerancePx: Float = Float(0.1), logTag: String = "", target: @Composable (IntRect, Edge.Set) -> Void) {
     guard let safeArea = EnvironmentValues.shared._safeArea else {
-        target(IntRect.Zero, [])
+        if !logTag.isEmpty {
+            Log.d("SkipUI.ISAL.\(logTag)", "no SafeArea in environment; skipping expansion")
+        }
+        Layout(modifier: modifier, content: {
+            target(IntRect.Zero, [])
+        }) { measurables, constraints in
+            guard !measurables.isEmpty() else {
+                return layout(width: 0, height: 0) {}
+            }
+            let targetPlaceables = measurables.map { $0.measure(constraints) }
+            layout(width: targetPlaceables[0].width, height: targetPlaceables[0].height) {
+                for targetPlaceable in targetPlaceables {
+                    targetPlaceable.placeRelative(x = 0, y = 0)
+                }
+            }
+        }
         return
+    }
+
+    let effectiveBottomAdjacencyTolerancePx = max(
+        bottomAdjacencyTolerancePx,
+        safeArea.presentationBoundsPx.bottom - safeArea.safeBoundsPx.bottom
+    )
+
+    if !logTag.isEmpty {
+        LaunchedEffect(logTag, expandInto.rawValue, checkEdges.rawValue) {
+            Log.d("SkipUI.ISAL.\(logTag)", "init expandInto=\(expandInto) checkEdges=\(checkEdges) edgesState(initial)=\(checkEdges)")
+        }
     }
 
     // Note: We only allow edges we're interested in to affect our internal state and output. This is critical
@@ -207,8 +236,15 @@ private func flexibleLayoutFloat(_ value: CGFloat?) -> Float? {
         return ComposeResult.ok
     } in: {
         Layout(modifier: modifier.onGloballyPositionedInWindow {
-            let edges = adjacentSafeAreaEdges(bounds: $0, safeArea: safeArea, isRTL: isRTL, checkEdges: expandInto.union(checkEdges))
-            edgesState.value = edges
+            let probeEdges = expandInto.union(checkEdges)
+            let newEdges = adjacentSafeAreaEdges(bounds: $0, safeArea: safeArea, isRTL: isRTL, checkEdges: probeEdges, bottomTolerancePx: effectiveBottomAdjacencyTolerancePx)
+            if !logTag.isEmpty {
+                let previous = edgesState.value
+                if newEdges != previous {
+                    Log.d("SkipUI.ISAL.\(logTag)", "onGloballyPositionedInWindow adjacentEdges \(previous) -> \(newEdges) (probeEdges=\(probeEdges))")
+                }
+            }
+            edgesState.value = newEdges
         }, content: {
             let expansion = IntRect(top: expansionTop, left: expansionLeft, bottom: expansionBottom, right: expansionRight)
             target(expansion, edges.intersection(checkEdges))
@@ -216,7 +252,12 @@ private func flexibleLayoutFloat(_ value: CGFloat?) -> Float? {
             guard !measurables.isEmpty() else {
                 return layout(width: 0, height: 0) {}
             }
-            let updatedConstraints = constraints.copy(maxWidth: constraints.maxWidth + expansionLeft + expansionRight, maxHeight: constraints.maxHeight + expansionTop + expansionBottom)
+            // Guard the arithmetic: in an intrinsic measurement pass (e.g. a parent fill in a
+            // scroll direction using IntrinsicSize.Max) Compose calls measure with
+            // maxHeight == Constraints.Infinity, and adding the expansion overflows Int to a
+            // negative value, crashing Constraints.copy. Preserve Infinity and never go below
+            // the min constraints
+            let updatedConstraints = constraints.copy(maxWidth: constraint(constraints.maxWidth, adding: expansionLeft + expansionRight, atLeast: constraints.minWidth), maxHeight: constraint(constraints.maxHeight, adding: expansionTop + expansionBottom, atLeast: constraints.minHeight))
             let targetPlaceables = measurables.map { $0.measure(updatedConstraints) }
             layout(width: targetPlaceables[0].width, height: targetPlaceables[0].height) {
                 // Layout will center extra space by default
@@ -231,12 +272,12 @@ private func flexibleLayoutFloat(_ value: CGFloat?) -> Float? {
     }
 }
 
-private func adjacentSafeAreaEdges(bounds: Rect, safeArea: SafeArea, isRTL: Bool, checkEdges: Edge.Set) -> Edge.Set {
+private func adjacentSafeAreaEdges(bounds: Rect, safeArea: SafeArea, isRTL: Bool, checkEdges: Edge.Set, bottomTolerancePx: Float = Float(0.1)) -> Edge.Set {
     var edges: Edge.Set = []
     if checkEdges.contains(Edge.Set.top), bounds.top <= safeArea.safeBoundsPx.top + 0.1 {
         edges.insert(Edge.Set.top)
     }
-    if checkEdges.contains(Edge.Set.bottom), bounds.bottom >= safeArea.safeBoundsPx.bottom - 0.1 {
+    if checkEdges.contains(Edge.Set.bottom), bounds.bottom >= safeArea.safeBoundsPx.bottom - bottomTolerancePx {
         edges.insert(Edge.Set.bottom)
     }
     if isRTL {
@@ -318,6 +359,13 @@ private func constraint(_ value: Int, subtracting: Int) -> Int {
         return value
     }
     return max(0, value - subtracting)
+}
+
+private func constraint(_ value: Int, adding: Int, atLeast: Int) -> Int {
+    guard value != Int.MAX_VALUE else {
+        return value
+    }
+    return max(atLeast, value + adding)
 }
 
 private func placeContent(width: Int, height: Int, inWidth: Int, inHeight: Int, alignment: Alignment) -> (Int, Int) {

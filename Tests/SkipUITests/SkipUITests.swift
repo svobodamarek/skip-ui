@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 import Foundation
 import Observation
 import OSLog
@@ -80,15 +79,19 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.down
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasTextExactly
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasImeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
@@ -98,6 +101,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.moveTo
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -111,6 +117,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performGesture
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.up
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -247,6 +255,109 @@ final class SkipUITests: SkipUITestCase {
         }
     }
 
+    func testCustomButtonStyles() throws {
+        try testUI(view: {
+            CustomButtonStyleTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "label", hasText: "Counter: 0")
+            #if SKIP
+            // ButtonStyle: makeBody renders around the label and the tap fires the action
+            // The body's text is merged into the clickable button node, and the disabled button uses the same style
+            rule.onAllNodesWithTag("styled.body", useUnmergedTree: true)[0].assertIsDisplayed()
+            rule.onNodeWithTag("styled").performClick()
+            try check(rule, id: "label", hasText: "Counter: 1")
+
+            // PrimitiveButtonStyle whose Button(configuration) hands off to the outer .bordered style without recursing
+            rule.onNodeWithTag("primitive").performClick()
+            try check(rule, id: "label", hasText: "Counter: 11")
+
+            // Disabled custom-styled button doesn't fire
+            rule.onNodeWithTag("disabled").performClick()
+            try check(rule, id: "label", hasText: "Counter: 11")
+
+            let nestedButton = rule.onNodeWithTag("disabled.inherited")
+            nestedButton.assertIsNotEnabled()
+            nestedButton.performClick()
+            try check(rule, id: "label", hasText: "Counter: 11")
+            #endif
+        })
+    }
+    func testListRowNestedDisabled() throws {
+        try testUI(view: {
+            ListRowDisabledTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "label", hasText: "Counter: 0")
+            #if SKIP
+            rule.onNodeWithText("Enabled row").performClick()
+            try check(rule, id: "label", hasText: "Counter: 1")
+
+            // An outer .disabled(false) must not re-enable a row disabled closer to its content
+            rule.onNodeWithText("Disabled row").performClick()
+            try check(rule, id: "label", hasText: "Counter: 1")
+            #endif
+        })
+    }
+    struct ListRowDisabledTestView: View {
+        @State var counter = 0
+        var body: some View {
+            VStack {
+                Text("Counter: \(counter)")
+                    .accessibilityIdentifier("label")
+                List {
+                    Button("Enabled row") { counter += 1 }
+                    Button("Disabled row") { counter += 100 }
+                        .disabled(true)
+                        .disabled(false)
+                }
+            }
+        }
+    }
+    struct CustomButtonStyleTestView: View {
+        @State var counter = 0
+        var body: some View {
+            VStack {
+                Text("Counter: \(counter)")
+                    .accessibilityIdentifier("label")
+                Button("Styled") { counter += 1 }
+                    .buttonStyle(TestButtonStyle())
+                    .accessibilityIdentifier("styled")
+                VStack {
+                    Button("Primitive") { counter += 10 }
+                        .buttonStyle(TestPrimitiveButtonStyle())
+                        .accessibilityIdentifier("primitive")
+                }
+                .buttonStyle(.bordered)
+                Button("Disabled") { counter += 100 }
+                    .buttonStyle(TestButtonStyle())
+                    .disabled(true)
+                    .accessibilityIdentifier("disabled")
+                VStack {
+                    Button("Disabled by parent") { counter += 100 }
+                        .buttonStyle(TestButtonStyle())
+                        .disabled(false)
+                        .accessibilityIdentifier("disabled.inherited")
+                }
+                .disabled(true)
+            }
+        }
+    }
+    struct TestButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            HStack {
+                configuration.label
+                Text(configuration.isPressed ? "pressed" : "idle")
+                    .accessibilityIdentifier("styled.body")
+            }
+            .padding()
+        }
+    }
+    struct TestPrimitiveButtonStyle: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            Button(configuration)
+                .padding()
+        }
+    }
+
     func testSlider() throws {
         if isAndroid {
             throw XCTSkip("Test not working on Android emulator")
@@ -281,6 +392,514 @@ final class SkipUITests: SkipUITestCase {
                 Slider(value: $sliderValue, in: 0.0...1.0)
                     .accessibilityIdentifier("slider")
             }
+        }
+    }
+
+    // Regression test for https://github.com/skiptools/skip-ui/issues/371:
+    // .onLongPressGesture must still fire on a Text whose body contains a
+    // markdown link. Before the fix, the link-tap pointerInput in Text
+    // consumed the down event so the parent gesture's long-press timer
+    // never started.
+    func testLongPressOnTextWithMarkdownLink() throws {
+        try testUI(view: {
+            LongPressLinkTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "status", hasText: "no")
+            #if SKIP
+            rule.onNodeWithTag("text").performTouchInput { longClick() }
+            #endif
+            try check(rule, id: "status", hasText: "yes")
+        })
+    }
+    struct LongPressLinkTestView: View {
+        @State var pressed = false
+        var body: some View {
+            VStack {
+                Text("Long press [me](https://skip.tools)")
+                    .accessibilityIdentifier("text")
+                    .onLongPressGesture { pressed = true }
+                Text(pressed ? "yes" : "no")
+                    .accessibilityIdentifier("status")
+            }
+        }
+    }
+
+    func testSimultaneousGestureTapObserver() throws {
+        #if !SKIP
+        throw XCTSkip("simultaneousGesture partial parity is a Compose behavior")
+        #else
+        let gestureTapCount = mutableStateOf(0)
+        let simultaneousTapCount = mutableStateOf(0)
+        try testUI(view: {
+            SimultaneousGestureTapTestView(
+                gestureAction: { gestureTapCount.value += 1 },
+                simultaneousAction: { simultaneousTapCount.value += 1 }
+            )
+            .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.onNodeWithTag("simultaneous.tap.target").performClick()
+            rule.waitForIdle()
+            XCTAssertEqual(gestureTapCount.value, 1)
+            XCTAssertEqual(simultaneousTapCount.value, 1)
+        })
+        #endif
+    }
+
+    func testSimultaneousGestureNoneMaskDoesNotFire() throws {
+        #if !SKIP
+        throw XCTSkip("simultaneousGesture partial parity is a Compose behavior")
+        #else
+        let gestureTapCount = mutableStateOf(0)
+        let simultaneousTapCount = mutableStateOf(0)
+        try testUI(view: {
+            SimultaneousGestureNoneMaskTestView(
+                gestureAction: { gestureTapCount.value += 1 },
+                simultaneousAction: { simultaneousTapCount.value += 1 }
+            )
+            .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.onNodeWithTag("simultaneous.none.target").performClick()
+            rule.waitForIdle()
+            XCTAssertEqual(gestureTapCount.value, 1)
+            XCTAssertEqual(simultaneousTapCount.value, 0)
+        })
+        #endif
+    }
+
+    func testSimultaneousDragGestureObservesScrollViewWithoutBlockingScroll() throws {
+        #if !SKIP
+        throw XCTSkip("simultaneousGesture drag observation is a Compose behavior")
+        #else
+        let dragChangeCount = mutableStateOf(0)
+        try testUI(view: {
+            SimultaneousGestureScrollViewTestView {
+                dragChangeCount.value += 1
+            }
+            .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.waitForIdle()
+
+            rule.onNodeWithTag("simultaneous.scroll.content").performTouchInput { swipeUp() }
+            rule.waitForIdle()
+            XCTAssertGreaterThan(dragChangeCount.value, 0)
+
+            XCTAssertTrue(rule.onRoot().fetchSemanticsNode().containsScrollAction())
+        })
+        #endif
+    }
+
+    struct SimultaneousGestureTapTestView: View {
+        let gestureAction: () -> Void
+        let simultaneousAction: () -> Void
+
+        var body: some View {
+            VStack {
+                Text("Tap")
+                    .accessibilityIdentifier("simultaneous.tap.target")
+                    .gesture(
+                        TapGesture().onEnded { _ in
+                            gestureAction()
+                        }
+                    )
+                    .simultaneousGesture(
+                        TapGesture().onEnded { _ in
+                            simultaneousAction()
+                        }
+                    )
+            }
+        }
+    }
+
+    struct SimultaneousGestureNoneMaskTestView: View {
+        let gestureAction: () -> Void
+        let simultaneousAction: () -> Void
+
+        var body: some View {
+            VStack {
+                Text("Tap")
+                    .accessibilityIdentifier("simultaneous.none.target")
+                    .gesture(
+                        TapGesture().onEnded { _ in
+                            gestureAction()
+                        }
+                    )
+                    .simultaneousGesture(
+                        TapGesture().onEnded { _ in
+                            simultaneousAction()
+                        },
+                        including: .none
+                    )
+            }
+        }
+    }
+
+    struct SimultaneousGestureScrollViewTestView: View {
+        let simultaneousAction: () -> Void
+
+        var body: some View {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(0..<30) { index in
+                        Text("Row \(index)")
+                            .frame(height: 40)
+                            .accessibilityIdentifier("simultaneous.scroll.row.\(index)")
+                    }
+                }
+                .accessibilityIdentifier("simultaneous.scroll.content")
+            }
+            .frame(height: 220)
+            .accessibilityIdentifier("simultaneous.scroll.container")
+            .simultaneousGesture(
+                DragGesture().onChanged { _ in
+                    simultaneousAction()
+                }
+            )
+        }
+    }
+
+    func testRefreshableScrollViewTakesPullBelowShortContent() throws {
+        #if !SKIP
+        throw XCTSkip("Pull to refresh is a Compose behavior")
+        #else
+        let refreshCount = mutableStateOf(0)
+        try testUI(view: {
+            ScrollView {
+                Text("Short")
+                    .accessibilityIdentifier("refresh.content")
+            }
+            .refreshable { refreshCount.value += 1 }
+            .frame(height: 400)
+            .accessibilityIdentifier("refresh.container")
+        }, eval: { rule in
+            let container = rule.onNodeWithTag("refresh.container").fetchSemanticsNode().boundsInRoot
+            let content = rule.onNodeWithTag("refresh.content").fetchSemanticsNode().boundsInRoot
+            XCTAssertLessThan(content.bottom, container.top + container.height / 4, "The pull would start on the content")
+            rule.onNodeWithTag("refresh.container").performTouchInput { swipeDown(startY: centerY / 2, endY: bottom) }
+            rule.waitForIdle()
+            XCTAssertEqual(refreshCount.value, 1, "A pull starting below the content did not refresh")
+        })
+        #endif
+    }
+
+    func testConditionalTabDoesNotRenderBlankNavigationItem() throws {
+        #if !SKIP
+        throw XCTSkip("TabView navigation item count is a Compose behavior")
+        #else
+        try testUI(view: {
+            ConditionalTabTestView()
+                .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.waitForIdle()
+            rule.onAllNodes(hasClickAction()).assertCountEquals(2)
+            rule.onNodeWithText("First").assertIsDisplayed()
+            rule.onNodeWithText("Second").assertIsDisplayed()
+        })
+        #endif
+    }
+
+    func testTitlelessRootNavigationStackDoesNotReserveTopBarSpace() throws {
+        #if !SKIP
+        throw XCTSkip("Navigation top bar measurement is a Compose behavior")
+        #else
+        try testUI(view: {
+            TitlelessNavigationStackTestView()
+                .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.waitForIdle()
+            let topBounds = rule.onNodeWithTag("navigation.titleless.top").fetchSemanticsNode().boundsInRoot
+            let defaultTopBarHeightPx = with(rule.density) { 112.dp.toPx() }
+            XCTAssertLessThan(topBounds.top, defaultTopBarHeightPx)
+        })
+        #endif
+    }
+
+    struct TitlelessNavigationStackTestView: View {
+        var body: some View {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    Text("Top")
+                        .accessibilityIdentifier("navigation.titleless.top")
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+        }
+    }
+
+    struct ConditionalTabTestView: View {
+        var body: some View {
+            TabView {
+                Text("First Content")
+                    .tabItem {
+                        Label("First", systemImage: "house")
+                    }
+                if false {
+                    Text("Hidden Content")
+                        .tabItem {
+                            Label("Hidden", systemImage: "star")
+                        }
+                }
+                Text("Second Content")
+                    .tabItem {
+                        Label("Second", systemImage: "gear")
+                    }
+            }
+        }
+    }
+
+    func testShadowCopyIsHiddenFromAccessibility() throws {
+        #if !SKIP
+        throw XCTSkip("Compose semantics")
+        #else
+        try testUI(view: {
+            Text("Shadowed").shadow(radius: 4)
+        }, eval: { rule in
+            rule.onAllNodesWithText("Shadowed").assertCountEquals(1)
+        })
+        #endif
+    }
+
+    func testShadowCopyOfButtonIsHiddenFromAccessibility() throws {
+        #if !SKIP
+        throw XCTSkip("Compose semantics")
+        #else
+        try testUI(view: {
+            Button("Tap") { }.shadow(radius: 4, y: 8)
+        }, eval: { rule in
+            rule.onAllNodes(hasClickAction()).assertCountEquals(1)
+        })
+        #endif
+    }
+
+    func testMenuAccessibilityIdentifier() throws {
+        try testUI(view: {
+            MenuTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "status", hasText: "initial")
+            #if SKIP
+            rule.onNodeWithTag("menu.label").performClick()
+
+            rule.onNodeWithTag("menu.item.tag").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.tag").performClick()
+
+            try check(rule, id: "status", hasText: "tagged")
+
+            rule.onNodeWithTag("menu.item.untag").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.untag").performClick()
+
+            try check(rule, id: "status", hasText: "untagged")
+
+            rule.onNodeWithTag("menu.item.reset").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.reset").performClick()
+
+            try check(rule, id: "status", hasText: "initial")
+            #endif
+        })
+    }
+
+    struct MenuTestView: View {
+        @State var status: String = "initial"
+
+        var body: some View {
+            VStack {
+                Text(verbatim: status)
+                    .accessibilityIdentifier("status")
+                Menu {
+                    Button("Tag item") {
+                        status = status == "tagged" ? "untagged" : "tagged"
+                    }
+                    .accessibilityIdentifier(status == "tagged" ? "menu.item.untag" : "menu.item.tag")
+
+                    Button("Reset item") {
+                        status = "initial"
+                    }
+                    .accessibilityIdentifier("menu.item.reset")
+                } label: {
+                    Text(verbatim: "Open menu")
+                }
+                .accessibilityIdentifier("menu.label")
+            }
+        }
+    }
+  
+    func testMenuDisabledItems() throws {
+        try testUI(view: {
+            MenuDisabledItemsTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "status", hasText: "initial")
+            #if SKIP
+            rule.onNodeWithTag("menu.label").performClick()
+
+            rule.onNodeWithTag("menu.item.disabled").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.disabled").assertIsNotEnabled()
+            rule.onNodeWithTag("menu.item.disabled").performClick()
+            try check(rule, id: "status", hasText: "initial")
+
+            rule.onNodeWithTag("menu.item.disabledLabel").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.disabledLabel").assertIsNotEnabled()
+            rule.onNodeWithTag("menu.item.disabledLabel").performClick()
+            try check(rule, id: "status", hasText: "initial")
+
+            rule.onNodeWithTag("menu.item.inDisabledSection").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.inDisabledSection").assertIsNotEnabled()
+            rule.onNodeWithTag("menu.item.inDisabledSection").performClick()
+            try check(rule, id: "status", hasText: "initial")
+
+            // As in SwiftUI, a disabled nested menu still opens, but its items are disabled
+            rule.onNodeWithTag("menu.item.disabledMenu").assertIsEnabled()
+            rule.onNodeWithTag("menu.item.disabledMenu").performClick()
+            rule.mainClock.advanceTimeBy(500) // replaceMenu delays before presenting the nested menu
+            rule.waitForIdle()
+            rule.onNodeWithTag("menu.item.nested").assertIsDisplayed()
+            rule.onNodeWithTag("menu.item.nested").assertIsNotEnabled()
+            rule.onNodeWithTag("menu.item.nested").performClick()
+            try check(rule, id: "status", hasText: "initial")
+            #endif
+        })
+    }
+
+    func testMenuEnabledItem() throws {
+        try testUI(view: {
+            MenuDisabledItemsTestView().accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            try check(rule, id: "status", hasText: "initial")
+            #if SKIP
+            rule.onNodeWithTag("menu.label").performClick()
+            rule.onNodeWithTag("menu.item.enabled").assertIsEnabled()
+            rule.onNodeWithTag("menu.item.enabled").performClick()
+            try check(rule, id: "status", hasText: "enabled")
+
+            rule.mainClock.advanceTimeBy(500) // let the menu finish closing
+            rule.onNodeWithTag("menu.label").performClick()
+            rule.onNodeWithTag("menu.item.enabledMenu").performClick()
+            rule.mainClock.advanceTimeBy(500) // replaceMenu delays before presenting the nested menu
+            rule.waitForIdle()
+            rule.onNodeWithTag("menu.item.enabledNested").assertIsEnabled()
+            rule.onNodeWithTag("menu.item.enabledNested").performClick()
+            try check(rule, id: "status", hasText: "enabledNested")
+            #endif
+        })
+    }
+
+    struct MenuDisabledItemsTestView: View {
+        @State var status: String = "initial"
+
+        var body: some View {
+            VStack {
+                Text(verbatim: status)
+                    .accessibilityIdentifier("status")
+                Menu {
+                    Button("Disabled item") {
+                        status = "disabled"
+                    }
+                    .disabled(true)
+                    .accessibilityIdentifier("menu.item.disabled")
+
+                    Button(action: { status = "disabledLabel" }) {
+                        Label("Disabled label item", systemImage: "heart.fill")
+                    }
+                    .disabled(true)
+                    .accessibilityIdentifier("menu.item.disabledLabel")
+
+                    Menu("Disabled nested menu") {
+                        Button("Nested item") {
+                            status = "nested"
+                        }
+                        .accessibilityIdentifier("menu.item.nested")
+                    }
+                    .disabled(true)
+                    .accessibilityIdentifier("menu.item.disabledMenu")
+
+                    Section("Disabled section") {
+                        Button("Item in disabled section") {
+                            status = "section"
+                        }
+                        .accessibilityIdentifier("menu.item.inDisabledSection")
+                    }
+                    .disabled(true)
+
+                    Button("Enabled item") {
+                        status = "enabled"
+                    }
+                    .accessibilityIdentifier("menu.item.enabled")
+
+                    Menu("Enabled nested menu") {
+                        Button("Enabled nested item") {
+                            status = "enabledNested"
+                        }
+                        .accessibilityIdentifier("menu.item.enabledNested")
+                    }
+                    .accessibilityIdentifier("menu.item.enabledMenu")
+                } label: {
+                    Text(verbatim: "Open menu")
+                }
+                .accessibilityIdentifier("menu.label")
+            }
+        }
+    }
+
+    func testSheetWithScrollableContentDismissesOnDownwardOverscroll() throws {
+        #if !SKIP
+        throw XCTSkip("sheet overscroll dismissal is a Compose behavior")
+        #else
+        let didDismiss = mutableStateOf(false)
+        try testUI(view: {
+            SheetOverscrollDismissTestView(interactiveDismissDisabled: false, onDismiss: { didDismiss.value = true })
+                .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.waitForIdle()
+            XCTAssertFalse(didDismiss.value)
+            rule.onAllNodesWithTag("sheet-list").onFirst().assertIsDisplayed()
+            dragSheetListDown(rule)
+            rule.waitForIdle()
+            XCTAssertTrue(didDismiss.value)
+        })
+        #endif
+    }
+
+    func testSheetWithScrollableContentKeepsOverscrollBlockedWhenInteractiveDismissDisabled() throws {
+        #if !SKIP
+        throw XCTSkip("sheet overscroll dismissal is a Compose behavior")
+        #else
+        let didDismiss = mutableStateOf(false)
+        try testUI(view: {
+            SheetOverscrollDismissTestView(interactiveDismissDisabled: true, onDismiss: { didDismiss.value = true })
+                .accessibilityIdentifier("test-view")
+        }, eval: { rule in
+            rule.waitForIdle()
+            XCTAssertFalse(didDismiss.value)
+            rule.onAllNodesWithTag("sheet-list").onFirst().assertIsDisplayed()
+            dragSheetListDown(rule)
+            rule.waitForIdle()
+            XCTAssertFalse(didDismiss.value)
+        })
+        #endif
+    }
+
+    #if SKIP
+    func dragSheetListDown(_ rule: any SkipUIEvaluator) {
+        rule.onAllNodesWithTag("sheet-list").onFirst().performGesture {
+            down(Offset(Float(120.0), Float(80.0)))
+            moveTo(Offset(Float(120.0), Float(720.0)))
+            up()
+        }
+    }
+    #endif
+
+    struct SheetOverscrollDismissTestView: View {
+        @State var isPresented = true
+        let interactiveDismissDisabled: Bool
+        let onDismiss: () -> Void
+
+        var body: some View {
+            Text("Sheet Host")
+                .sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+                    List(0..<40) { index in
+                        Text("Row \(index)")
+                    }
+                    .accessibilityIdentifier("sheet-list")
+                    .interactiveDismissDisabled(interactiveDismissDisabled)
+                }
         }
     }
 
@@ -619,6 +1238,15 @@ final class SkipUITests: SkipUITestCase {
 #if SKIP
 
 extension SemanticsNode {
+    func containsScrollAction() -> Bool {
+        if config.getOrNull(SemanticsActions.ScrollBy) != nil {
+            return true
+        }
+        return children.any { child in
+            child.containsScrollAction()
+        }
+    }
+
     /// Returns a description of this node's hierarchy and attributes
     func treeString(indent: String = "") -> String {
         let nodeDescription = "\(indent)Node:\(attrList())"

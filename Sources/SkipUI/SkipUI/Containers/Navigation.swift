@@ -1,14 +1,17 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 import Foundation
 #if SKIP
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,11 +27,8 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material.IconButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
@@ -37,7 +37,11 @@ import androidx.compose.material.icons.outlined.KeyboardArrowLeft
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.BottomAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconButtonColors
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -49,6 +53,7 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -69,6 +74,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
@@ -83,7 +89,11 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.Scene
 import androidx.navigation3.ui.NavDisplay
+import androidx.navigation3.ui.defaultPopTransitionSpec
+import androidx.navigation3.ui.defaultPredictivePopTransitionSpec
+import androidx.navigation3.ui.defaultTransitionSpec
 import kotlin.reflect.full.superclasses
 import kotlinx.serialization.Serializable
 import androidx.compose.runtime.key
@@ -137,10 +147,15 @@ public struct NavigationStack : View, Renderable {
         }
         // Make this collector non-erasable so that destinations defined at e.g. the root nav stack layer don't disappear when you push
         let destinationsCollector = PreferenceCollector<NavigationDestinations>(key: NavigationDestinationsPreferenceKey.self, state: destinations, isErasable: false)
+        let destinationLayoutHints = rememberSaveable(stateSaver: context.stateSaver as! Saver<Preference<NavigationDestinationLayoutHintsMap>, Any>) { mutableStateOf(Preference<NavigationDestinationLayoutHintsMap>(key: NavigationDestinationLayoutHintsPreferenceKey.self))
+        }
+        let destinationLayoutHintsCollector = PreferenceCollector<NavigationDestinationLayoutHintsMap>(key: NavigationDestinationLayoutHintsPreferenceKey.self, state: destinationLayoutHints, isErasable: false)
         let reducedDestinations = destinations.value.reduced
+        let reducedDestinationLayoutHints = destinationLayoutHints.value.reduced
+        let mergedDestinations = mergeNavigationDestinationsWithLayoutHints(reducedDestinations, layoutHints: reducedDestinationLayoutHints)
         let navBackStack = rememberNavBackStack(SkipNavigationStackRootKey.root)
-        let navigator = rememberSaveable(stateSaver: context.stateSaver as! Saver<Navigator, Any>) { mutableStateOf(Navigator(navBackStack: navBackStack, destinations: reducedDestinations, destinationKeyTransformer: destinationKeyTransformer)) }
-        navigator.value.didCompose(navBackStack: navBackStack, destinations: reducedDestinations, path: path, navigationPath: navigationPath, keyboardController: LocalSoftwareKeyboardController.current)
+        let navigator = rememberSaveable(stateSaver: context.stateSaver as! Saver<Navigator, Any>) { mutableStateOf(Navigator(navBackStack: navBackStack, destinations: mergedDestinations, destinationKeyTransformer: destinationKeyTransformer)) }
+        navigator.value.didCompose(navBackStack: navBackStack, destinations: mergedDestinations, path: path, navigationPath: navigationPath, keyboardController: LocalSoftwareKeyboardController.current)
 
         // SKIP INSERT: val providedNavigator = LocalNavigator provides navigator.value
         CompositionLocalProvider(providedNavigator) {
@@ -149,7 +164,7 @@ public struct NavigationStack : View, Renderable {
             // When we layout, only extend into safe areas that are due to system bars, not into any app chrome
             var ignoresSafeAreaEdges: Edge.Set = [.top, .bottom]
             ignoresSafeAreaEdges.formIntersection(safeArea?.absoluteSystemBarEdges ?? [])
-            IgnoresSafeAreaLayout(expandInto: ignoresSafeAreaEdges) { _, _ in
+            IgnoresSafeAreaLayout(expandInto: ignoresSafeAreaEdges, checkEdges: ignoresSafeAreaEdges, logTag: "NavigationStack") { _, _ in
                 ComposeContainer(modifier: context.modifier, fillWidth: true, fillHeight: true) { modifier in
                     let decoratorList = listOf(rememberSaveableStateHolderNavEntryDecorator<NavKey>())
                     let entryProvider = entryProvider {
@@ -166,7 +181,7 @@ public struct NavigationStack : View, Renderable {
                             let toolbarContentPreferences = rememberSaveable(stateSaver: state.stateSaver as! Saver<Preference<ToolbarContentPreferences>, Any>) { mutableStateOf(Preference<ToolbarContentPreferences>(key: ToolbarContentPreferenceKey.self)) }
                             let toolbarContentPreferencesCollector = PreferenceCollector<ToolbarContentPreferences>(key: ToolbarContentPreferenceKey.self, state: toolbarContentPreferences)
                             let arguments = NavigationEntryArguments(isRoot: true, state: state, safeArea: safeArea, ignoresSafeAreaEdges: ignoresSafeAreaEdges, title: title.value.reduced, toolbarPreferences: toolbarPreferences.value.reduced)
-                            PreferenceValues.shared.collectPreferences([titleCollector, toolbarPreferencesCollector, toolbarContentPreferencesCollector, destinationsCollector]) {
+                            PreferenceValues.shared.collectPreferences([titleCollector, toolbarPreferencesCollector, toolbarContentPreferencesCollector, destinationsCollector, destinationLayoutHintsCollector]) {
                                 RenderEntry(navigator: navigator, toolbarContent: toolbarContentPreferences, arguments: arguments, context: context) { context in
                                     root.Compose(context: context)
                                 }
@@ -189,7 +204,7 @@ public struct NavigationStack : View, Renderable {
                                 return ComposeResult.ok
                             } in: {
                                 let arguments = NavigationEntryArguments(isRoot: false, state: state, safeArea: safeArea, ignoresSafeAreaEdges: ignoresSafeAreaEdges, title: title.value.reduced, toolbarPreferences: toolbarPreferences.value.reduced)
-                                PreferenceValues.shared.collectPreferences([titleCollector, toolbarPreferencesCollector, toolbarContentPreferencesCollector, destinationsCollector]) {
+                                PreferenceValues.shared.collectPreferences([titleCollector, toolbarPreferencesCollector, toolbarContentPreferencesCollector, destinationsCollector, destinationLayoutHintsCollector]) {
                                     RenderEntry(navigator: navigator, toolbarContent: toolbarContentPreferences, arguments: arguments, context: context) { context in
                                         let destinationArguments = NavigationDestinationArguments(targetValue: targetValue)
                                         RenderDestination(state.destination, arguments: destinationArguments, context: context)
@@ -198,18 +213,20 @@ public struct NavigationStack : View, Renderable {
                             }
                         }
                     }
+                    let defaults = NavDisplayTransitionOptions.navigationStackDefaults
+                    let transitions = EnvironmentValues.shared._navigationStackTransitions?(defaults) ?? defaults
                     NavDisplay(
                         backStack: navBackStack,
                         modifier: modifier,
                         onBack: { navigator.value.navigateBack() },
                         transitionSpec: {
-                            // SKIP INSERT: slideInHorizontally { it } + fadeIn() togetherWith slideOutHorizontally { -it } + fadeOut()
+                            transitions.transitionSpec ?? defaultTransitionSpec<NavKey>()()
                         },
                         popTransitionSpec: {
-                            // SKIP INSERT: slideInHorizontally { -it } + fadeIn() togetherWith slideOutHorizontally { it } + fadeOut()
+                            transitions.popTransitionSpec ?? defaultPopTransitionSpec<NavKey>()()
                         },
-                        predictivePopTransitionSpec: { _ in
-                            // SKIP INSERT: slideInHorizontally { -it } + fadeIn() togetherWith slideOutHorizontally { it } + fadeOut()
+                        predictivePopTransitionSpec: { edge in
+                            transitions.predictivePopTransitionSpec ?? defaultPredictivePopTransitionSpec<NavKey>()(edge)
                         },
                         entryDecorators: decoratorList,
                         entryProvider: entryProvider
@@ -224,11 +241,28 @@ public struct NavigationStack : View, Renderable {
         let state = arguments.state
         let context = context.content(stateSaver: state.stateSaver)
 
+        let entryLayoutHints = state.layoutHints ?? (arguments.isRoot ? EnvironmentValues.shared._navigationStackLayoutHints : nil)
+        let hasTitleFromPreferences = arguments.title != NavigationTitlePreferenceKey.defaultValue
+        let hasTitle: Bool
+        let title: Text
+        let titleDisplayPreference: ToolbarTitleDisplayMode?
+        if let layoutHints = entryLayoutHints {
+            let hasTitleFromHints = layoutHints.expectedTitle != NavigationTitlePreferenceKey.defaultValue
+            hasTitle = hasTitleFromPreferences || hasTitleFromHints
+            title = hasTitleFromPreferences ? arguments.title : (hasTitleFromHints ? layoutHints.expectedTitle : arguments.title)
+            titleDisplayPreference = arguments.toolbarPreferences.titleDisplayMode ?? layoutHints.expectedTitleDisplayMode
+        } else {
+            hasTitle = hasTitleFromPreferences
+            title = arguments.title
+            titleDisplayPreference = arguments.toolbarPreferences.titleDisplayMode
+        }
+
         let topBarPreferences = arguments.toolbarPreferences.navigationBar
-        let topBarHidden = remember { mutableStateOf(false) }
         let bottomBarPreferences = arguments.toolbarPreferences.bottomBar
-        let hasTitle = arguments.title != NavigationTitlePreferenceKey.defaultValue
-        let effectiveTitleDisplayMode = navigator.value.titleDisplayMode(for: state, hasTitle: hasTitle, preference: arguments.toolbarPreferences.titleDisplayMode)
+        let presentationTopPx = arguments.safeArea?.presentationBoundsPx.top ?? Float(0.0)
+        let isInitialRootPreferencePass = remember { mutableStateOf(arguments.isRoot) }
+        let reservesInitialRootTopBar = isInitialRootPreferencePass.value && arguments.isRoot && !hasTitle && (topBarPreferences?.visibility ?? Visibility.automatic) == Visibility.automatic
+        let effectiveTitleDisplayMode = navigator.value.titleDisplayMode(for: state, hasTitle: hasTitle || reservesInitialRootTopBar, preference: titleDisplayPreference)
         let isInlineTitleDisplayMode = useInlineTitleDisplayMode(for: effectiveTitleDisplayMode, safeArea: arguments.safeArea)
 
         // We would like to only process toolbar content in our topBar/bottomBar Composables, but composing
@@ -238,6 +272,15 @@ public struct NavigationStack : View, Renderable {
         let toolbarItems = ToolbarItems(content: toolbarContentReduced.content ?? [])
         let (titleMenu, topLeadingItems, topTrailingItems, bottomItems) = toolbarItems.Evaluate(context: context)
 
+        let showTopBar: Bool
+        switch topBarPreferences?.visibility ?? Visibility.automatic {
+        case .hidden:
+            showTopBar = false
+        case .visible:
+            showTopBar = true
+        case .automatic:
+            showTopBar = !arguments.isRoot || hasTitle || topLeadingItems.size > 0 || topTrailingItems.size > 0
+        }
         let searchFieldPadding = 16.dp
         let density = LocalDensity.current
         let searchFieldHeightPx = with(density) { searchFieldHeight.dp.toPx() + searchFieldPadding.toPx() }
@@ -254,183 +297,227 @@ public struct NavigationStack : View, Renderable {
         // Determine the final scrollBehavior early by checking if the environment value would modify it
         // We need to do this before we create the nestedScroll modifier so we attach the correct nestedScrollConnection
         let scrollBehavior: TopAppBarScrollBehavior
+        let navigationIconButtonStyle: Material3TopAppBarNavigationIconButtonStyle
+        let navigationIconButtonColors: IconButtonColors?
         if let updateOptions = EnvironmentValues.shared._material3TopAppBar {
             let tempOptions = Material3TopAppBarOptions(title: {}, modifier: Modifier, navigationIcon: {}, colors: TopAppBarDefaults.topAppBarColors(), scrollBehavior: initialScrollBehavior)
             let updatedOptions = updateOptions(tempOptions)
             scrollBehavior = updatedOptions.scrollBehavior ?? initialScrollBehavior
+            navigationIconButtonStyle = updatedOptions.navigationIconButtonStyle
+            navigationIconButtonColors = updatedOptions.navigationIconButtonColors
         } else {
             scrollBehavior = initialScrollBehavior
+            navigationIconButtonStyle = Material3TopAppBarNavigationIconButtonStyle.iconButton
+            navigationIconButtonColors = nil
         }
         var modifier = Modifier.nestedScroll(searchFieldScrollConnection)
-        if !topBarHidden.value {
+        SideEffect {
+            if isInitialRootPreferencePass.value {
+                isInitialRootPreferencePass.value = false
+            }
+        }
+        let showsTopBar = showTopBar || reservesInitialRootTopBar
+        if showsTopBar {
             modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
         }
         modifier = modifier.then(context.modifier)
 
-        let defaultTopBarHeight = 112.dp
-        let topBarBottomPx = remember {
-            // Default our initial value to the expected value, which helps avoid visual artifacts as we measure actual values and
-            // recompose with adjusted layouts
-            let safeAreaTopPx = arguments.safeArea?.safeBoundsPx.top ?? Float(0.0)
-            mutableStateOf(with(density) { safeAreaTopPx + defaultTopBarHeight.toPx() })
+        let shouldReserveInitialTopBarSpace = showTopBar || reservesInitialRootTopBar
+        let estimatedCollapsedTopBarHeight = 64.dp
+        let estimatedExpandedTopBarHeight = 112.dp
+        let estimatedTopBarHeight = isInlineTitleDisplayMode ? estimatedCollapsedTopBarHeight : estimatedExpandedTopBarHeight
+        let safeAreaTopPx = arguments.safeArea?.safeBoundsPx.top ?? Float(0.0)
+        let hasAbsoluteTopSystemBar = arguments.safeArea?.absoluteSystemBarEdges.contains(.top) == true
+        let estimatedTopBarBottomPx = shouldReserveInitialTopBarSpace ? with(density) { safeAreaTopPx + estimatedTopBarHeight.toPx() } : Float(0.0)
+        let estimatedTopBarBottomInPresentationPx = max(Float(0.0), estimatedTopBarBottomPx - presentationTopPx)
+        let topBarBottomPx = remember { mutableStateOf(estimatedTopBarBottomInPresentationPx) }
+        let measuredTopBarIsInline = remember { mutableStateOf(isInlineTitleDisplayMode) }
+        let measuredTopBarSafeAreaTopPx = remember { mutableStateOf<Float?>(nil) }
+        let measuredTopBarPresentationTopPx = remember { mutableStateOf<Float?>(nil) }
+        LaunchedEffect(showsTopBar, isInitialRootPreferencePass.value) {
+            if !showsTopBar && !isInitialRootPreferencePass.value {
+                topBarBottomPx.value = Float(0.0)
+                measuredTopBarSafeAreaTopPx.value = nil
+                measuredTopBarPresentationTopPx.value = nil
+            }
         }
-        let topBarHeightPx = remember {
-            mutableStateOf(with(density) { defaultTopBarHeight.toPx() })
+        var safeAreaMatchesMeasuredTopBar = false
+        if let measuredSafeAreaTopPx = measuredTopBarSafeAreaTopPx.value, let measuredPresentationTopPx = measuredTopBarPresentationTopPx.value {
+            safeAreaMatchesMeasuredTopBar = measuredSafeAreaTopPx == safeAreaTopPx && measuredPresentationTopPx == presentationTopPx
         }
-
+        let isPresentedAsSheet = presentationTopPx > Float(0.0) && arguments.safeArea?.absoluteSystemBarEdges.contains(.top) != true
+        let hasCurrentTopBarMeasurement = measuredTopBarIsInline.value == isInlineTitleDisplayMode && (isPresentedAsSheet || safeAreaMatchesMeasuredTopBar) && topBarBottomPx.value > Float(0.0)
+        let effectiveTopBarBottomPx = shouldReserveInitialTopBarSpace ? presentationTopPx + (hasCurrentTopBarMeasurement ? topBarBottomPx.value : estimatedTopBarBottomInPresentationPx) : Float(0.0)
         let isSystemBackground = topBarPreferences?.isSystemBackground == true
         let topBar: @Composable () -> Void = {
-            guard topBarPreferences?.visibility != Visibility.hidden else {
-                SideEffect {
-                    topBarHidden.value = true
-                    topBarBottomPx.value = Float(0.0)
-                    topBarHeightPx.value = Float(0.0)
-                }
-                return
-            }
-
-            guard !arguments.isRoot || hasTitle || topLeadingItems.size > 0 || topTrailingItems.size > 0 || topBarPreferences?.visibility == Visibility.visible else {
-                SideEffect {
-                    topBarHidden.value = true
-                    topBarBottomPx.value = Float(0.0)
-                    topBarHeightPx.value = Float(0.0)
-                }
-                return
-            }
-            topBarHidden.value = false
-
-            // The bar's scroll state changes with every scrolled pixel. Read through derived
-            // state, the bar is composed again only when what it shows changes: its scroll
-            // state was read directly, and the bar with its toolbar items was composed again
-            // on every frame of a scroll.
-            let isOverlappedState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.overlappedFraction > Float(0.0) } }
-            let overlappedOpacityState = remember(scrollBehavior) { derivedStateOf { min(Float(1.0), scrollBehavior.state.overlappedFraction * Float(5.0)) } }
-            let collapsedFractionState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.collapsedFraction } }
-            let isOverlapped = isOverlappedState.value
-            let materialColorScheme: androidx.compose.material3.ColorScheme
-            if isOverlapped, let customColorScheme = topBarPreferences?.colorScheme?.asMaterialTheme() {
-                materialColorScheme = customColorScheme
-            } else {
-                materialColorScheme = MaterialTheme.colorScheme
-            }
-            MaterialTheme(colorScheme: materialColorScheme) {
-                let topBarBackgroundColor: androidx.compose.ui.graphics.Color
-                let unscrolledTopBarBackgroundColor: androidx.compose.ui.graphics.Color
-                let topBarBackgroundForBrush: ShapeStyle?
-                // If there is a custom color scheme, we also always show any custom background even when unscrolled, because we can't
-                // properly interpolate between the title text colors
-                let topBarHasColorScheme = topBarPreferences?.colorScheme != nil
-                let isSystemBackground = topBarPreferences?.isSystemBackground == true
-                if topBarPreferences?.backgroundVisibility == Visibility.hidden {
-                    topBarBackgroundColor = androidx.compose.ui.graphics.Color.Transparent
-                    unscrolledTopBarBackgroundColor = androidx.compose.ui.graphics.Color.Transparent
-                    topBarBackgroundForBrush = nil
-                } else if let background = topBarPreferences?.background {
-                    if let color = background.asColor(opacity: 1.0, animationContext: nil) {
-                        topBarBackgroundColor = color
-                        unscrolledTopBarBackgroundColor = isSystemBackground ? Color.systemBarBackground.colorImpl() : color.copy(alpha: Float(0.0))
-                        topBarBackgroundForBrush = nil
-                    } else {
-                        unscrolledTopBarBackgroundColor = isSystemBackground ? Color.systemBarBackground.colorImpl() : androidx.compose.ui.graphics.Color.Transparent
-                        topBarBackgroundColor = !topBarHasColorScheme || isOverlapped ? unscrolledTopBarBackgroundColor.copy(alpha: Float(0.0)) : unscrolledTopBarBackgroundColor
-                        topBarBackgroundForBrush = background
+            let animation: Animation = Animation.current(isAnimating: false) ?? topBarPreferences?.visibilityAnimation ?? Animation.linear(duration: 0)
+            let animationSpec: AnimationSpec<Any> = animation.asAnimationSpec()
+            let moveEdgeTop = MoveTransition(edge: .top)
+            let topBarEnter = moveEdgeTop.asEnterTransition(spec: animationSpec)
+            let topBarExit = moveEdgeTop.asExitTransition(spec: animationSpec)
+            AnimatedVisibility(visible: showsTopBar, modifier: Modifier.fillMaxWidth(), enter: topBarEnter, exit: topBarExit, label: "NavigationTopBar") {
+                DisposableEffect(true) {
+                    onDispose {
+                        topBarBottomPx.value = Float(0.0)
+                        measuredTopBarSafeAreaTopPx.value = nil
+                        measuredTopBarPresentationTopPx.value = nil
                     }
+                }
+                // The bar's scroll state changes with every scrolled pixel. Read through derived
+                // state, the bar is composed again only when what it shows changes: its scroll
+                // state was read directly, and the bar with its toolbar items was composed again
+                // on every frame of a scroll.
+                let isOverlappedState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.overlappedFraction > Float(0.0) } }
+                let overlappedOpacityState = remember(scrollBehavior) { derivedStateOf { min(Float(1.0), scrollBehavior.state.overlappedFraction * Float(5.0)) } }
+                let collapsedFractionState = remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.collapsedFraction } }
+                let isOverlapped = isOverlappedState.value
+                let materialColorScheme: androidx.compose.material3.ColorScheme
+                if isOverlapped, let customColorScheme = topBarPreferences?.colorScheme?.asMaterialTheme() {
+                    materialColorScheme = customColorScheme
                 } else {
-                    topBarBackgroundColor = Color.systemBarBackground.colorImpl()
-                    unscrolledTopBarBackgroundColor = isSystemBackground ? topBarBackgroundColor : topBarBackgroundColor.copy(alpha: Float(0.0))
-                    topBarBackgroundForBrush = nil
+                    materialColorScheme = MaterialTheme.colorScheme
                 }
-
-                let tint = EnvironmentValues.shared._tint ?? Color(colorImpl: { MaterialTheme.colorScheme.onSurface })
-                let placement = EnvironmentValues.shared._placement
-                EnvironmentValues.shared.setValues {
-                    $0.set_placement(placement.union(ViewPlacement.toolbar))
-                    $0.set_tint(tint)
-                    return ComposeResult.ok
-                } in: {
-                    let interactionSource = remember { MutableInteractionSource() }
-                    var topBarModifier = Modifier.zIndex(Float(1.1))
-                        .clickable(interactionSource: interactionSource, indication: nil, onClick: {
-                            scrollToTop.value.reduced.action()
-                        })
-                        .onGloballyPositionedInWindow { bounds in
-                            topBarBottomPx.value = bounds.bottom
-                            topBarHeightPx.value = bounds.bottom - bounds.top
-                        }
-                    if !topBarHasColorScheme || isOverlapped, let topBarBackgroundForBrush {
-                        let opacity = topBarHasColorScheme ? 1.0 : isInlineTitleDisplayMode ? Double(overlappedOpacityState.value) : Double(collapsedFractionState.value)
-                        if let topBarBackgroundBrush = topBarBackgroundForBrush.asBrush(opacity: opacity, animationContext: nil) {
-                            topBarModifier = topBarModifier.background(topBarBackgroundBrush)
-                        }
-                    }
-                    let alwaysShowScrolledBackground = topBarPreferences?.backgroundVisibility == Visibility.visible
-                    let topBarColors = TopAppBarDefaults.topAppBarColors(
-                        containerColor: alwaysShowScrolledBackground ? topBarBackgroundColor : unscrolledTopBarBackgroundColor,
-                        scrolledContainerColor: topBarBackgroundColor,
-                        titleContentColor: MaterialTheme.colorScheme.onSurface
-                    )
-                    let topBarTitle: @Composable () -> Void = {
-                        if let titleMenu {
-                            let menuModifier = Modifier.clickable(interactionSource: interactionSource, indication: nil, onClick: {
-                                titleMenu.toggleMenu()
-                            })
-                            let arrangement = Arrangement.spacedBy(2.dp, alignment: androidx.compose.ui.Alignment.CenterHorizontally)
-                            Row(modifier: menuModifier, horizontalArrangement: arrangement, verticalAlignment: androidx.compose.ui.Alignment.CenterVertically) {
-                                androidx.compose.material3.Text(arguments.title.localizedTextString(), maxLines: 1, overflow: TextOverflow.Ellipsis)
-                                Image(systemName: "chevron.down").accessibilityHidden(true).Compose(context: context)
-                            }
-                            titleMenu.Render(context: context)
+                MaterialTheme(colorScheme: materialColorScheme) {
+                    let topBarBackgroundColor: androidx.compose.ui.graphics.Color
+                    let unscrolledTopBarBackgroundColor: androidx.compose.ui.graphics.Color
+                    let topBarBackgroundForBrush: ShapeStyle?
+                    // If there is a custom color scheme, we also always show any custom background even when unscrolled, because we can't
+                    // properly interpolate between the title text colors
+                    let topBarHasColorScheme = topBarPreferences?.colorScheme != nil
+                    let isSystemBackground = topBarPreferences?.isSystemBackground == true || reservesInitialRootTopBar
+                    if topBarPreferences?.backgroundVisibility == Visibility.hidden {
+                        topBarBackgroundColor = androidx.compose.ui.graphics.Color.Transparent
+                        unscrolledTopBarBackgroundColor = androidx.compose.ui.graphics.Color.Transparent
+                        topBarBackgroundForBrush = nil
+                    } else if let background = topBarPreferences?.background {
+                        if let color = background.asColor(opacity: 1.0, animationContext: nil) {
+                            topBarBackgroundColor = color
+                            unscrolledTopBarBackgroundColor = isSystemBackground ? Color.systemBarBackground.colorImpl() : color.copy(alpha: Float(0.0))
+                            topBarBackgroundForBrush = nil
                         } else {
-                            androidx.compose.material3.Text(arguments.title.localizedTextString(), maxLines: 1, overflow: TextOverflow.Ellipsis)
+                            unscrolledTopBarBackgroundColor = isSystemBackground ? Color.systemBarBackground.colorImpl() : androidx.compose.ui.graphics.Color.Transparent
+                            topBarBackgroundColor = !topBarHasColorScheme || isOverlapped ? unscrolledTopBarBackgroundColor.copy(alpha: Float(0.0)) : unscrolledTopBarBackgroundColor
+                            topBarBackgroundForBrush = background
                         }
+                    } else {
+                        topBarBackgroundColor = Color.systemBarBackground.colorImpl()
+                        unscrolledTopBarBackgroundColor = isSystemBackground ? topBarBackgroundColor : topBarBackgroundColor.copy(alpha: Float(0.0))
+                        topBarBackgroundForBrush = nil
                     }
-                    let topBarNavigationIcon: @Composable () -> Void = {
-                        let hasBackButton = !arguments.isRoot && arguments.toolbarPreferences.backButtonHidden != true
-                        if hasBackButton || topLeadingItems.size > 0 {
-                            let toolbarItemContext = context.content(modifier: Modifier.padding(start: 12.dp, end: 12.dp))
-                            Row(verticalAlignment: androidx.compose.ui.Alignment.CenterVertically) {
-                                if hasBackButton {
-                                    IconButton(onClick: {
-                                        navigator.value.navigateBack()
-                                    }) {
+
+                    let tint = EnvironmentValues.shared._tint ?? Color(colorImpl: { MaterialTheme.colorScheme.onSurface })
+                    let placement = EnvironmentValues.shared._placement
+                    EnvironmentValues.shared.setValues {
+                        $0.set_placement(placement.union(ViewPlacement.toolbar))
+                        $0.set_tint(tint)
+                        return ComposeResult.ok
+                    } in: {
+                        let interactionSource = remember { MutableInteractionSource() }
+                        var topBarModifier = Modifier.zIndex(Float(1.1))
+                            .clickable(interactionSource: interactionSource, indication: nil, onClick: {
+                                scrollToTop.value.reduced.action()
+                            })
+                            .onGloballyPositioned { coordinates in
+                                let heightPx = Float(coordinates.size.height)
+                                if heightPx > Float(0.0) {
+                                    // Toolbar item content can measure taller in some locales. Keep the content inset
+                                    // tied to the standard app bar height so navigation transitions stay stable.
+                                    topBarBottomPx.value = min(heightPx, estimatedTopBarBottomInPresentationPx)
+                                    measuredTopBarIsInline.value = isInlineTitleDisplayMode
+                                }
+                                measuredTopBarSafeAreaTopPx.value = safeAreaTopPx
+                                measuredTopBarPresentationTopPx.value = presentationTopPx
+                            }
+                        if !topBarHasColorScheme || isOverlapped, let topBarBackgroundForBrush {
+                            let opacity = topBarHasColorScheme ? 1.0 : isInlineTitleDisplayMode ? Double(overlappedOpacityState.value) : Double(collapsedFractionState.value)
+                            if let topBarBackgroundBrush = topBarBackgroundForBrush.asBrush(opacity: opacity, animationContext: nil) {
+                                topBarModifier = topBarModifier.background(topBarBackgroundBrush)
+                            }
+                        }
+                        let alwaysShowScrolledBackground = topBarPreferences?.backgroundVisibility == Visibility.visible
+                        let topBarColors = TopAppBarDefaults.topAppBarColors(
+                            containerColor: alwaysShowScrolledBackground ? topBarBackgroundColor : unscrolledTopBarBackgroundColor,
+                            scrolledContainerColor: topBarBackgroundColor,
+                            titleContentColor: MaterialTheme.colorScheme.onSurface
+                        )
+                        let topBarTitle: @Composable () -> Void = {
+                            if let titleMenu {
+                                let menuModifier = Modifier.clickable(interactionSource: interactionSource, indication: nil, onClick: {
+                                    titleMenu.toggleMenu()
+                                })
+                                let arrangement = Arrangement.spacedBy(2.dp, alignment: androidx.compose.ui.Alignment.CenterHorizontally)
+                                Row(modifier: menuModifier, horizontalArrangement: arrangement, verticalAlignment: androidx.compose.ui.Alignment.CenterVertically) {
+                                    androidx.compose.material3.Text(title.localizedTextString(), maxLines: 1, overflow: TextOverflow.Ellipsis)
+                                    Image(systemName: "chevron.down").accessibilityHidden(true).Compose(context: context)
+                                }
+                                titleMenu.Render(context: context)
+                            } else {
+                                androidx.compose.material3.Text(title.localizedTextString(), maxLines: 1, overflow: TextOverflow.Ellipsis)
+                            }
+                        }
+                        let topBarNavigationIcon: @Composable () -> Void = {
+                            let hasBackButton = !arguments.isRoot && arguments.toolbarPreferences.backButtonHidden != true
+                            if hasBackButton || topLeadingItems.size > 0 {
+                                let toolbarItemContext = context.content(modifier: Modifier.padding(start: 12.dp, end: 12.dp))
+                                Row(verticalAlignment: androidx.compose.ui.Alignment.CenterVertically) {
+                                    if hasBackButton {
                                         let isRTL = EnvironmentValues.shared.layoutDirection == LayoutDirection.rightToLeft
-                                        Icon(imageVector: (isRTL ? Icons.Filled.ArrowForward : Icons.Filled.ArrowBack), contentDescription: "Back", tint: tint.colorImpl())
+                                        let backIcon: @Composable () -> Void = {
+                                            Icon(
+                                                imageVector: (isRTL ? Icons.Filled.ArrowForward : Icons.Filled.ArrowBack),
+                                                contentDescription: "Back",
+                                                tint: tint.colorImpl()
+                                            )
+                                        }
+                                        switch navigationIconButtonStyle {
+                                        case Material3TopAppBarNavigationIconButtonStyle.filledIconButton:
+                                            FilledIconButton(
+                                                onClick: { navigator.value.navigateBack() },
+                                                colors: navigationIconButtonColors ?? IconButtonDefaults.filledIconButtonColors()
+                                            ) { backIcon() }
+                                        case Material3TopAppBarNavigationIconButtonStyle.iconButton:
+                                            IconButton(
+                                                onClick: { navigator.value.navigateBack() },
+                                                colors: navigationIconButtonColors ?? IconButtonDefaults.iconButtonColors()
+                                            ) { backIcon() }
+                                        }
+                                    }
+                                    for renderable in topLeadingItems {
+                                        renderable.Render(context: toolbarItemContext)
                                     }
                                 }
-                                for renderable in topLeadingItems {
-                                    renderable.Render(context: toolbarItemContext)
-                                }
                             }
                         }
-                    }
-                    let topBarActions: @Composable () -> Void = {
-                        let toolbarItemContext = context.content(modifier: Modifier.padding(start: 12.dp, end: 12.dp))
-                        for renderable in topTrailingItems {
-                            renderable.Render(context: toolbarItemContext)
+                        let topBarActions: @Composable () -> Void = {
+                            let toolbarItemContext = context.content(modifier: Modifier.padding(start: 12.dp, end: 12.dp))
+                            for renderable in topTrailingItems {
+                                renderable.Render(context: toolbarItemContext)
+                            }
                         }
-                    }
-                    var options = Material3TopAppBarOptions(title: topBarTitle, modifier: topBarModifier, navigationIcon: topBarNavigationIcon, colors: topBarColors, scrollBehavior: scrollBehavior)
-                    if let updateOptions = EnvironmentValues.shared._material3TopAppBar {
-                        options = updateOptions(options)
-                    }
-                    // Use scrollBehavior (from the early call) for the TopAppBar to ensure it matches the nestedScrollConnection
-                    options = options.copy(scrollBehavior: scrollBehavior)
-                    if isInlineTitleDisplayMode {
-                        if options.preferCenterAlignedStyle {
-                            CenterAlignedTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior)
-                        } else {
-                            TopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior)
+                        var options = Material3TopAppBarOptions(title: topBarTitle, modifier: topBarModifier, navigationIcon: topBarNavigationIcon, colors: topBarColors, scrollBehavior: scrollBehavior)
+                        if let updateOptions = EnvironmentValues.shared._material3TopAppBar {
+                            options = updateOptions(options)
                         }
-                    } else {
-                        // Force a larger, bold title style in the uncollapsed state by replacing the headlineSmall style the bar uses
-                        let typography = MaterialTheme.typography
-                        let appBarTitleStyle = typography.headlineLarge.copy(fontWeight: FontWeight.Bold)
-                        let appBarTypography = typography.copy(headlineSmall: appBarTitleStyle)
-                        MaterialTheme(colorScheme: MaterialTheme.colorScheme, typography: appBarTypography, shapes: MaterialTheme.shapes) {
-                            if options.preferLargeStyle {
-                                LargeTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior)
+                        // Use scrollBehavior (from the early call) for the TopAppBar to ensure it matches the nestedScrollConnection
+                        options = options.copy(scrollBehavior: scrollBehavior)
+                        let topBarWindowInsets = hasAbsoluteTopSystemBar ? TopAppBarDefaults.windowInsets : WindowInsets(0.dp, 0.dp, 0.dp, 0.dp)
+                        if isInlineTitleDisplayMode {
+                            if options.preferCenterAlignedStyle {
+                                CenterAlignedTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior, windowInsets: topBarWindowInsets)
                             } else {
-                                MediumTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior)
+                                TopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior, windowInsets: topBarWindowInsets)
+                            }
+                        } else {
+                            // Force a larger, bold title style in the uncollapsed state by replacing the headlineSmall style the bar uses
+                            let typography = MaterialTheme.typography
+                            let appBarTitleStyle = typography.headlineLarge.copy(fontWeight: FontWeight.Bold)
+                            let appBarTypography = typography.copy(headlineSmall: appBarTitleStyle)
+                            MaterialTheme(colorScheme: MaterialTheme.colorScheme, typography: appBarTypography, shapes: MaterialTheme.shapes) {
+                                if options.preferLargeStyle {
+                                    LargeTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior, windowInsets: topBarWindowInsets)
+                                } else {
+                                    MediumTopAppBar(title: options.title, modifier: options.modifier, navigationIcon: options.navigationIcon, actions: { topBarActions() }, colors: options.colors, scrollBehavior: options.scrollBehavior, windowInsets: topBarWindowInsets)
+                                }
                             }
                         }
                     }
@@ -506,10 +593,11 @@ public struct NavigationStack : View, Renderable {
                         }
                     }
                     // Pull the bottom bar below the keyboard
-                    let bottomPadding = with(density) { min(bottomBarHeightPx.value, Float(WindowInsets.ime.getBottom(density))).toDp() }
+                    let bottomPadding = with(density) { min(bottomBarHeightPx.value, Float(windowKeyboardInsets().getBottom(density))).toDp() }
                     PaddingLayout(padding: EdgeInsets(top: 0.0, leading: 0.0, bottom: Double(-bottomPadding.value), trailing: 0.0), context: context.content()) { context in
                         let containerColor = showScrolledBackground ? bottomBarBackgroundColor : unscrolledBottomBarBackgroundColor
-                        let windowInsets = EnvironmentValues.shared._isEdgeToEdge == true ? BottomAppBarDefaults.windowInsets : WindowInsets(bottom: 0.dp)
+                        let usesBottomSystemBarInset = EnvironmentValues.shared._isEdgeToEdge == true && arguments.safeArea?.absoluteSystemBarEdges.contains(.bottom) == true
+                        let windowInsets = usesBottomSystemBarInset ? BottomAppBarDefaults.windowInsets : WindowInsets(bottom: 0.dp)
                         var options = Material3BottomAppBarOptions(modifier: context.modifier.then(bottomBarModifier), containerColor: containerColor, contentColor: MaterialTheme.colorScheme.contentColorFor(containerColor), contentPadding: PaddingValues.Absolute(left: 16.dp, right: 16.dp))
                         if let updateOptions = EnvironmentValues.shared._material3BottomAppBar {
                             options = updateOptions(options)
@@ -529,22 +617,21 @@ public struct NavigationStack : View, Renderable {
             }
         }
 
-        // We place nav bars within each entry rather than at the navigation controller level. There isn't a fluid animation
-        // between navigation bar states on Android, and it is simpler to only hoist navigation bar preferences to this level
-        
+        // We place nav bars within each entry rather than at the navigation controller level so toolbar preferences apply per entry.
+
         let layoutImplementationVersion = EnvironmentValues.shared._layoutImplementationVersion
         if layoutImplementationVersion < 2 {
             // Old Column layout (version < 2)
             Column(modifier: modifier.background(Color.background.colorImpl())) {
                 // Calculate safe area for content
                 let contentSafeArea = arguments.safeArea?
-                    .insetting(.top, to: topBarBottomPx.value)
+                    .insetting(.top, to: effectiveTopBarBottomPx)
                     .insetting(.bottom, to: bottomBarTopPx.value)
                 // Inset manually for any edge where our container ignored the safe area, but we aren't showing a bar
-                let topPadding = topBarBottomPx.value <= Float(0.0) && arguments.ignoresSafeAreaEdges.contains(.top) ? WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() : 0.dp
+                let topPadding = effectiveTopBarBottomPx <= Float(0.0) && arguments.ignoresSafeAreaEdges.contains(.top) ? windowSafeDrawingInsets().asPaddingValues().calculateTopPadding() : 0.dp
                 var bottomPadding = 0.dp
                 if bottomBarTopPx.value <= Float(0.0) && arguments.ignoresSafeAreaEdges.contains(.bottom) {
-                    bottomPadding = max(0.dp, WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() - WindowInsets.ime.asPaddingValues().calculateBottomPadding())
+                    bottomPadding = max(0.dp, windowSafeDrawingInsets().asPaddingValues().calculateBottomPadding() - windowKeyboardInsets().asPaddingValues().calculateBottomPadding())
                 }
                 let contentModifier = Modifier.fillMaxWidth().weight(Float(1.0)).padding(top: topPadding, bottom: bottomPadding)
 
@@ -590,15 +677,19 @@ public struct NavigationStack : View, Renderable {
             // New Box layout (version >= 2)
             Box(modifier: modifier.background(Color.background.colorImpl()).fillMaxSize()) {
                 // Calculate safe area for content by insetting by topBar and bottomBar heights
-                let contentSafeArea = arguments.safeArea?
-                    .insetting(.top, to: topBarBottomPx.value)
-                    .insetting(.bottom, to: bottomBarTopPx.value)
-                
+                var contentSafeArea: SafeArea?
+                if let safeArea = arguments.safeArea {
+                    let clampedTopBarBottomPxValue: Float = max(effectiveTopBarBottomPx, safeArea.safeBoundsPx.top)
+                    contentSafeArea = safeArea
+                        .insetting(.top, to: clampedTopBarBottomPxValue)
+                        .insetting(.bottom, to: bottomBarTopPx.value)
+                }
+
                 // Top bar aligned to top
                 Box(modifier: Modifier.zIndex(Float(1.1)).align(androidx.compose.ui.Alignment.TopCenter)) {
                     topBar()
                 }
-                
+
                 // Bottom bar aligned to bottom
                 Box(modifier: Modifier.zIndex(Float(1.1)).align(androidx.compose.ui.Alignment.BottomCenter)) {
                     bottomBar()
@@ -611,11 +702,75 @@ public struct NavigationStack : View, Renderable {
                 // arguments.ignoresSafeAreaEdges contains it, so content does not overlap the status bar or home
                 // indicator.
                 var contentModifier = Modifier.fillMaxSize()
-                // Use top bar height (not absolute bottom) for padding so content starts directly under the bar (LIV 2 Box layout).
-                let topPadding = topBarHeightPx.value <= Float(0.0) && arguments.ignoresSafeAreaEdges.contains(.top) ?
-                        WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() : with(density) { topBarHeightPx.value.toDp() }
-                let bottomPadding = bottomBarHeightPx.value <= Float(0.0) && arguments.ignoresSafeAreaEdges.contains(.bottom) ?
-                        max(0.dp, WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding() - WindowInsets.ime.asPaddingValues().calculateBottomPadding()) : with(density) { bottomBarHeightPx.value.toDp() }
+                let safeTopDp = windowSafeDrawingInsets().asPaddingValues().calculateTopPadding()
+                let topBarBottomDp: Dp
+                if showsTopBar {
+                    if isInlineTitleDisplayMode {
+                        let localTopBarBottomPx = max(Float(0.0), effectiveTopBarBottomPx - (arguments.safeArea?.presentationBoundsPx.top ?? Float(0.0)))
+                        topBarBottomDp = with(density) { localTopBarBottomPx.toDp() }
+                    } else {
+                        let localSafeAreaTopDp = with(density) { max(Float(0.0), safeAreaTopPx - presentationTopPx).toDp() }
+                        let topBarHeightDp = estimatedCollapsedTopBarHeight + ((estimatedExpandedTopBarHeight - estimatedCollapsedTopBarHeight) * Float(1.0 - scrollBehavior.state.collapsedFraction))
+                        topBarBottomDp = localSafeAreaTopDp + topBarHeightDp
+                    }
+                } else {
+                    topBarBottomDp = 0.dp
+                }
+
+                let topPadding = arguments.ignoresSafeAreaEdges.contains(.top) ? max(topBarBottomDp, safeTopDp) : topBarBottomDp
+                let bottomPadding: Dp
+
+                let topBarUnderlayColor: androidx.compose.ui.graphics.Color?
+                if topBarPreferences?.backgroundVisibility == Visibility.hidden {
+                    topBarUnderlayColor = nil
+                } else if topBarPreferences?.backgroundVisibility == Visibility.visible {
+                    topBarUnderlayColor = topBarPreferences?.background?.asColor(opacity: 1.0, animationContext: nil) ?? Color.systemBarBackground.colorImpl()
+                } else if topBarPreferences?.isSystemBackground == true || reservesInitialRootTopBar {
+                    topBarUnderlayColor = Color.systemBarBackground.colorImpl()
+                } else {
+                    topBarUnderlayColor = nil
+                }
+
+                if showsTopBar && topPadding.value > Float(0.0), let topBarUnderlayColor {
+                    Box(
+                        modifier: Modifier
+                            .zIndex(Float(1.0))
+                            .align(androidx.compose.ui.Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(topPadding)
+                            .background(topBarUnderlayColor)
+                    ) {}
+                }
+
+                if bottomBarHeightPx.value > Float(0.0) {
+                    bottomPadding = with(density) { bottomBarHeightPx.value.toDp() }
+                } else if arguments.ignoresSafeAreaEdges.contains(.bottom) {
+                    bottomPadding = max(0.dp, windowSafeDrawingInsets().asPaddingValues().calculateBottomPadding() - windowKeyboardInsets().asPaddingValues().calculateBottomPadding())
+                } else {
+                    bottomPadding = 0.dp
+                }
+
+                let bottomBarUnderlayColor: androidx.compose.ui.graphics.Color?
+                if bottomBarPreferences?.backgroundVisibility == Visibility.hidden {
+                    bottomBarUnderlayColor = nil
+                } else if bottomBarPreferences?.backgroundVisibility == Visibility.visible {
+                    bottomBarUnderlayColor = bottomBarPreferences?.background?.asColor(opacity: 1.0, animationContext: nil) ?? Color.systemBarBackground.colorImpl()
+                } else if bottomBarPreferences?.isSystemBackground == true {
+                    bottomBarUnderlayColor = Color.systemBarBackground.colorImpl()
+                } else {
+                    bottomBarUnderlayColor = nil
+                }
+
+                if bottomPadding.value > Float(0.0), let bottomBarUnderlayColor {
+                    Box(
+                        modifier: Modifier
+                            .align(androidx.compose.ui.Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(bottomPadding)
+                            .background(bottomBarUnderlayColor)
+                    ) {}
+                }
+
                 contentModifier = contentModifier.padding(top: topPadding, bottom: bottomPadding)
                 Box(modifier: contentModifier, contentAlignment: androidx.compose.ui.Alignment.Center) {
                     var topPadding = 0.dp
@@ -684,12 +839,12 @@ public struct NavigationStack : View, Renderable {
 #if SKIP
 
 // SKIP INSERT: @Serializable
-public enum SkipNavigationStackRootKey : NavKey {
+public enum SkipNavigationStackRootKey : NavKey, Hashable {
     case root
 }
 
 // SKIP INSERT: @Serializable
-public struct SkipNavigationStackPushKey : NavKey {
+public struct SkipNavigationStackPushKey : NavKey, Hashable {
     public let destinationIndex: Int
     public let identifier: String
 }
@@ -708,12 +863,34 @@ public struct SkipNavigationStackPushKey : NavKey {
 }
 
 typealias NavigationDestinations = Dictionary<AnyHashable, NavigationDestination>
+typealias NavigationDestinationLayoutHintsMap = Dictionary<AnyHashable, NavigationStackLayoutHints>
+
 struct NavigationDestination {
     let destination: (Any) -> any View
+    let layoutHints: NavigationStackLayoutHints?
+
+    init(destination: @escaping (Any) -> any View, layoutHints: NavigationStackLayoutHints? = nil) {
+        self.destination = destination
+        self.layoutHints = layoutHints
+    }
+
     // No way to compare closures. Assume equal so we don't think our destinations are constantly updating
     public override func equals(other: Any?) -> Bool {
         return true
     }
+}
+
+private func mergeNavigationDestinationsWithLayoutHints(_ destinations: NavigationDestinations, layoutHints: NavigationDestinationLayoutHintsMap) -> NavigationDestinations {
+    if layoutHints.isEmpty {
+        return destinations
+    }
+    var merged = destinations
+    for (key, hint) in layoutHints {
+        if let existing = merged[key] {
+            merged[key] = NavigationDestination(destination: existing.destination, layoutHints: hint)
+        }
+    }
+    return merged
 }
 
 @Stable final class Navigator {
@@ -747,20 +924,26 @@ struct NavigationDestination {
     private var navigationPath: Binding<NavigationPath>?
 
     private var backStackState: [String: BackStackState] = [:]
+    // Shared by all entries. Navigation3 can keep an entry's saved state after we prune its BackStackState, then
+    // restore it when the same value is pushed again. A per-entry saver would be new and empty at that point, so
+    // every rememberSaveable in the entry would restore null. Keys are unique and values are held weakly by key.
+    private let stateSaver = ComposeStateSaver()
     final class BackStackState {
         let id: String
         let route: String
         let destination: ((Any) -> any View)?
         let targetValue: Any?
+        let layoutHints: NavigationStackLayoutHints?
         let stateSaver: ComposeStateSaver
         var titleDisplayMode: ToolbarTitleDisplayMode?
         var binding: Binding<Bool>?
 
-        init(id: String, route: String, destination: ((Any) -> any View)? = nil, targetValue: Any? = nil, stateSaver: ComposeStateSaver = ComposeStateSaver()) {
+        init(id: String, route: String, destination: ((Any) -> any View)? = nil, targetValue: Any? = nil, layoutHints: NavigationStackLayoutHints? = nil, stateSaver: ComposeStateSaver = ComposeStateSaver()) {
             self.id = id
             self.route = route
             self.destination = destination
             self.targetValue = targetValue
+            self.layoutHints = layoutHints
             self.stateSaver = stateSaver
         }
     }
@@ -819,7 +1002,7 @@ struct NavigationDestination {
         viewDestinationValue += 1
 
         let route = Self.route(for: viewDestinationIndex, valueString: String(describing: targetValue))
-        return navigate(route: route, destination: { _ in view }, targetValue: targetValue, binding: binding)
+        return navigate(route: route, destination: { _ in view }, layoutHints: nil, targetValue: targetValue, binding: binding)
     }
 
     /// Pop the back stack.
@@ -828,9 +1011,9 @@ struct NavigationDestination {
         // that are not represented in the bound path
         if let lastKey = navBackStack.lastOrNull() as? SkipNavigationStackPushKey, lastKey.destinationIndex == viewDestinationIndex {
             navBackStack.removeLastOrNull()
-        } else if let path {
+        } else if let path, !path.wrappedValue.isEmpty {
             path.wrappedValue.popLast()
-        } else if let navigationPath {
+        } else if let navigationPath, !navigationPath.wrappedValue.isEmpty {
             navigationPath.wrappedValue.removeLast()
         } else if !isRoot {
             navBackStack.removeLastOrNull()
@@ -862,7 +1045,7 @@ struct NavigationDestination {
         guard navBackStack.size >= 1, navBackStack.firstOrNull() is SkipNavigationStackRootKey else {
             return nil
         }
-        let rootState = BackStackState(id: rootId, route: Self.rootRoute)
+        let rootState = BackStackState(id: rootId, route: Self.rootRoute, stateSaver: stateSaver)
         backStackState[rootId] = rootState
         return rootState
     }
@@ -1006,11 +1189,11 @@ struct NavigationDestination {
         }
 
         let route = route(for: key, value: targetValue)
-        navigate(route: route, destination: destination.destination, targetValue: targetValue)
+        navigate(route: route, destination: destination.destination, layoutHints: destination.layoutHints, targetValue: targetValue)
         return true
     }
 
-    private func navigate(route: String, destination: ((Any) -> any View)?, targetValue: Any, binding: Binding<Bool>? = nil) -> String? {
+    private func navigate(route: String, destination: ((Any) -> any View)?, layoutHints: NavigationStackLayoutHints?, targetValue: Any, binding: Binding<Bool>? = nil) -> String? {
         let slash = route.indexOf("/")
         guard slash >= 0 else {
             return nil
@@ -1021,17 +1204,17 @@ struct NavigationDestination {
             return nil
         }
         let pushKey = SkipNavigationStackPushKey(destinationIndex: destIndex, identifier: identifier)
-        return navigate(pushKey: pushKey, route: route, destination: destination, targetValue: targetValue, binding: binding)
+        return navigate(pushKey: pushKey, route: route, destination: destination, layoutHints: layoutHints, targetValue: targetValue, binding: binding)
     }
 
-    private func navigate(pushKey: SkipNavigationStackPushKey, route: String, destination: ((Any) -> any View)?, targetValue: Any, binding: Binding<Bool>? = nil) -> String? {
+    private func navigate(pushKey: SkipNavigationStackPushKey, route: String, destination: ((Any) -> any View)?, layoutHints: NavigationStackLayoutHints?, targetValue: Any, binding: Binding<Bool>? = nil) -> String? {
         // We see a top app bar glitch when the keyboard animates away after push, so manually dismiss it first
         keyboardController?.hide()
         navBackStack.add(pushKey)
         let entryId = stableEntryId(forKey: pushKey)
         var state = backStackState[entryId]
         if state == nil {
-            state = BackStackState(id: entryId, route: route, destination: destination, targetValue: targetValue)
+            state = BackStackState(id: entryId, route: route, destination: destination, targetValue: targetValue, layoutHints: layoutHints, stateSaver: stateSaver)
             backStackState[entryId] = state
         }
         if let binding {
@@ -1108,6 +1291,7 @@ public struct NavigationBarItem : Hashable {
     }
 }
 
+// SKIP NOWARN
 extension View {
     // SKIP @bridge
     public func navigationBarBackButtonHidden(_ hidesBackButton: Bool = true) -> any View {
@@ -1326,15 +1510,94 @@ extension View {
     public func material3BottomAppBar(_ options: @Composable (Material3BottomAppBarOptions) -> Material3BottomAppBarOptions) -> View {
         return environment(\._material3BottomAppBar, options, affectsEvaluate: false)
     }
+
+    // SKIP @bridge
+    public func navigationStackTransitions(_ options: @escaping (NavDisplayTransitionOptions) -> NavDisplayTransitionOptions) -> View {
+        return environment(\._navigationStackTransitions, options, affectsEvaluate: false)
+    }
+
+    public func navigationStackLayoutHints(expectedTitle: Text = NavigationTitlePreferenceKey.defaultValue, expectedTitleDisplayMode: ToolbarTitleDisplayMode? = nil) -> View {
+        return environment(
+            \._navigationStackLayoutHints,
+             NavigationStackLayoutHints(
+                expectedTitle: expectedTitle,
+                expectedTitleDisplayMode: expectedTitleDisplayMode),
+             affectsEvaluate: false
+        )
+    }
+    public func navigationDestinationLayoutHints(for data: Any.Type, expectedTitle: Text = NavigationTitlePreferenceKey.defaultValue, expectedTitleDisplayMode: ToolbarTitleDisplayMode? = nil) -> any View {
+        let hints = NavigationStackLayoutHints(
+            expectedTitle: expectedTitle,
+            expectedTitleDisplayMode: expectedTitleDisplayMode
+        )
+        return preference(key: NavigationDestinationLayoutHintsPreferenceKey.self, value: [data as! AnyHashable: hints])
+    }
+
+    public func navigationDestinationLayoutHints(destinationKey: String, expectedTitle: Text = NavigationTitlePreferenceKey.defaultValue, expectedTitleDisplayMode: ToolbarTitleDisplayMode? = nil) -> any View {
+        let hints = NavigationStackLayoutHints(
+            expectedTitle: expectedTitle,
+            expectedTitleDisplayMode: expectedTitleDisplayMode
+        )
+        return preference(key: NavigationDestinationLayoutHintsPreferenceKey.self, value: [destinationKey: hints])
+    }
     #endif
+
+    // SKIP @bridge
+    public func navigationStackLayoutHints(expectedTitle: Text, bridgedExpectedTitleDisplayMode: Int?) -> any View {
+        #if SKIP
+        let expectedTitleDisplayMode: ToolbarTitleDisplayMode? = bridgedExpectedTitleDisplayMode.flatMap { raw in
+            switch NavigationBarItem.TitleDisplayMode(rawValue: raw) ?? .automatic {
+            case .automatic: return ToolbarTitleDisplayMode.automatic
+            case .inline: return ToolbarTitleDisplayMode.inline
+            case .large: return ToolbarTitleDisplayMode.large
+            }
+        }
+        return environment(
+            \._navigationStackLayoutHints,
+            NavigationStackLayoutHints(
+                expectedTitle: expectedTitle,
+                expectedTitleDisplayMode: expectedTitleDisplayMode),
+            affectsEvaluate: false
+        )
+        #else
+        return self
+        #endif
+    }
+
+    // SKIP @bridge
+    public func navigationDestinationLayoutHints(destinationKey: String, expectedTitle: Text, bridgedExpectedTitleDisplayMode: Int?) -> any View {
+        #if SKIP
+        let expectedTitleDisplayMode: ToolbarTitleDisplayMode? = bridgedExpectedTitleDisplayMode.flatMap { raw in
+            switch NavigationBarItem.TitleDisplayMode(rawValue: raw) ?? .automatic {
+            case .automatic: return ToolbarTitleDisplayMode.automatic
+            case .inline: return ToolbarTitleDisplayMode.inline
+            case .large: return ToolbarTitleDisplayMode.large
+            }
+        }
+        let hints = NavigationStackLayoutHints(
+            expectedTitle: expectedTitle,
+            expectedTitleDisplayMode: expectedTitleDisplayMode
+        )
+        return preference(key: NavigationDestinationLayoutHintsPreferenceKey.self, value: [destinationKey: hints])
+        #else
+        return self
+        #endif
+    }
 }
 
 #if SKIP
+public enum Material3TopAppBarNavigationIconButtonStyle {
+    case iconButton
+    case filledIconButton
+}
+
 // SKIP INSERT: @OptIn(ExperimentalMaterial3Api::class)
 public struct Material3TopAppBarOptions {
     public var title: @Composable () -> Void
     public var modifier: Modifier = Modifier
     public var navigationIcon: @Composable () -> Void = {}
+    public var navigationIconButtonStyle: Material3TopAppBarNavigationIconButtonStyle = .iconButton
+    public var navigationIconButtonColors: IconButtonColors? = nil
     public var colors: TopAppBarColors
     public var scrollBehavior: TopAppBarScrollBehavior? = nil
     public var preferCenterAlignedStyle = false
@@ -1344,12 +1607,24 @@ public struct Material3TopAppBarOptions {
         title: @Composable () -> Void = self.title,
         modifier: Modifier = self.modifier,
         navigationIcon: @Composable () -> Void = self.navigationIcon,
+        navigationIconButtonStyle: Material3TopAppBarNavigationIconButtonStyle = self.navigationIconButtonStyle,
+        navigationIconButtonColors: IconButtonColors? = self.navigationIconButtonColors,
         colors: TopAppBarColors = self.colors,
         scrollBehavior: TopAppBarScrollBehavior? = self.scrollBehavior,
         preferCenterAlignedStyle: Bool = self.preferCenterAlignedStyle,
         preferLargeStyle: Bool = self.preferLargeStyle
     ) -> Material3TopAppBarOptions {
-        return Material3TopAppBarOptions(title: title, modifier: modifier, navigationIcon: navigationIcon, colors: colors, scrollBehavior: scrollBehavior, preferCenterAlignedStyle: preferCenterAlignedStyle, preferLargeStyle: preferLargeStyle)
+        return Material3TopAppBarOptions(
+            title: title,
+            modifier: modifier,
+            navigationIcon: navigationIcon,
+            navigationIconButtonStyle: navigationIconButtonStyle,
+            navigationIconButtonColors: navigationIconButtonColors,
+            colors: colors,
+            scrollBehavior: scrollBehavior,
+            preferCenterAlignedStyle: preferCenterAlignedStyle,
+            preferLargeStyle: preferLargeStyle
+        )
     }
 }
 
@@ -1371,6 +1646,111 @@ public struct Material3BottomAppBarOptions {
     }
 }
 
+// SKIP @bridge
+public struct NavDisplayTransitionOptions {
+    // SKIP @bridgeMembers
+    public enum TransitionPreset: Sendable {
+        case `default`
+        case slideIn
+        case slideOut
+        case slideInAndFade
+        case slideOutAndFade
+        case fade
+        case none
+
+        // SKIP @nobridge
+        var contentTransform: ContentTransform? {
+            switch self {
+            case .default:
+                // This will use NavDisplay.defaultTransitionSpec, .defaultPopTransitionSpec, and .defaultPredictivePopTransitionSpec
+                return nil
+            case .slideIn:
+                return slideInHorizontally { $0 }.togetherWith(slideOutHorizontally { -$0 })
+            case .slideOut:
+                return slideInHorizontally { -$0 }.togetherWith(slideOutHorizontally { $0 })
+            case .slideInAndFade:
+                return (slideInHorizontally { $0 } + fadeIn()).togetherWith(slideOutHorizontally { -$0 } + fadeOut())
+            case .slideOutAndFade:
+                return (slideInHorizontally { -$0 } + fadeIn()).togetherWith(slideOutHorizontally { $0 } + fadeOut())
+            case .fade:
+                return fadeIn().togetherWith(fadeOut())
+            case .none:
+                return fadeIn(animationSpec: tween(0)).togetherWith(fadeOut(animationSpec: tween(0)))
+            }
+        }
+    }
+
+    public let transitionSpec: ContentTransform?
+    public let popTransitionSpec: ContentTransform?
+    public let predictivePopTransitionSpec: ContentTransform?
+
+    public init(transitionSpec: ContentTransform?, popTransitionSpec: ContentTransform?, predictivePopTransitionSpec: ContentTransform?) {
+        self.transitionSpec = transitionSpec
+        self.popTransitionSpec = popTransitionSpec
+        self.predictivePopTransitionSpec = predictivePopTransitionSpec
+    }
+
+    public init(_ transitionSpecs: ContentTransform?) {
+        self.transitionSpec = transitionSpecs
+        self.popTransitionSpec = transitionSpecs
+        self.predictivePopTransitionSpec = transitionSpecs
+    }
+
+    // SKIP @bridge
+    public init(_ transitionPreset: TransitionPreset) {
+        self.transitionSpec = transitionPreset.contentTransform
+        self.popTransitionSpec = transitionPreset.contentTransform
+        self.predictivePopTransitionSpec = transitionPreset.contentTransform
+    }
+
+    // SKIP @bridge
+    public init(transition: TransitionPreset = .default, popTransition: TransitionPreset = .default, predictivePopTransition: TransitionPreset = .default) {
+        self.transitionSpec = transition.contentTransform
+        self.popTransitionSpec = popTransition.contentTransform
+        self.predictivePopTransitionSpec = predictivePopTransition.contentTransform
+    }
+
+    // SKIP @bridge
+    public static var navigationStackDefaults: NavDisplayTransitionOptions {
+        NavDisplayTransitionOptions(
+            transition: .slideInAndFade,
+            popTransition: .slideOutAndFade,
+            predictivePopTransition: .slideOut
+        )
+    }
+
+    // SKIP @bridge
+    public static var tabViewDefaults: NavDisplayTransitionOptions {
+        NavDisplayTransitionOptions()
+    }
+
+    public func copy(
+        transitionSpec: ContentTransform? = self.transitionSpec,
+        popTransitionSpec: ContentTransform? = self.popTransitionSpec,
+        predictivePopTransitionSpec: ContentTransform? = self.predictivePopTransitionSpec
+    ) -> NavDisplayTransitionOptions {
+        NavDisplayTransitionOptions(
+            transitionSpec: transitionSpec,
+            popTransitionSpec: popTransitionSpec,
+            predictivePopTransitionSpec: predictivePopTransitionSpec
+        )
+    }
+
+    /// Preset-based updates. Pass `nil` for a slot to leave `self`’s value unchanged.
+    // SKIP @bridge
+    public func copy(
+        transition: TransitionPreset? = nil,
+        popTransition: TransitionPreset? = nil,
+        predictivePopTransition: TransitionPreset? = nil
+    ) -> NavDisplayTransitionOptions {
+        return copy(
+            transitionSpec: transition == .default ? nil : (transition?.contentTransform ?? transitionSpec),
+            popTransitionSpec: popTransition == .default ? nil : (popTransition?.contentTransform ?? popTransitionSpec),
+            predictivePopTransitionSpec: predictivePopTransition == .default ? nil : (predictivePopTransition?.contentTransform ?? predictivePopTransitionSpec)
+        )
+    }
+}
+
 struct NavigationDestinationsPreferenceKey: PreferenceKey {
     static let defaultValue: NavigationDestinations = [:]
 
@@ -1386,6 +1766,27 @@ struct NavigationTitlePreferenceKey: PreferenceKey {
 
     static func reduce(value: inout Text, nextValue: () -> Text) {
         value = nextValue()
+    }
+}
+
+struct NavigationDestinationLayoutHintsPreferenceKey: PreferenceKey {
+    static let defaultValue: NavigationDestinationLayoutHintsMap = [:]
+
+    static func reduce(value: inout NavigationDestinationLayoutHintsMap, nextValue: () -> NavigationDestinationLayoutHintsMap) {
+        for (key, hints) in nextValue() {
+            value[key] = hints
+        }
+    }
+}
+
+/// Values supplied before `navigationTitle` / `navigationBarTitleDisplayMode` preferences propagate, so the first frames use the correct top bar eligibility, scroll behavior, and title text, preventing layout shift.
+public struct NavigationStackLayoutHints {
+    public let expectedTitle: Text
+    public let expectedTitleDisplayMode: ToolbarTitleDisplayMode?
+
+    public init(expectedTitle: Text = NavigationTitlePreferenceKey.defaultValue, expectedTitleDisplayMode: ToolbarTitleDisplayMode? = nil) {
+        self.expectedTitle = expectedTitle
+        self.expectedTitleDisplayMode = expectedTitleDisplayMode
     }
 }
 #endif
@@ -1449,8 +1850,7 @@ public struct NavigationLink : View, Renderable {
     }
 
     @Composable override func shouldRenderListItem(context: ComposeContext) -> (Bool, (() -> Void)?) {
-        let buttonStyle = EnvironmentValues.shared._buttonStyle
-        guard buttonStyle == nil || buttonStyle == .automatic || buttonStyle == .plain else {
+        guard Button.isListItemStyle(EnvironmentValues.shared._buttonStyle) else {
             return (false, nil)
         }
         let action: (() -> Void)? = value != nil || destination != nil ? navigationAction() : nil

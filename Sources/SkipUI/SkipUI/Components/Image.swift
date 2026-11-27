@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 import Foundation
 #if SKIP
@@ -17,6 +16,7 @@ import androidx.compose.material.icons.twotone.__
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.Rect
@@ -43,8 +43,12 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
 import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.rememberAsyncImagePainter
+import coil3.compose.rememberConstraintsSizeResolver
 import coil3.request.ImageRequest
 #elseif canImport(CoreGraphics)
 #if canImport(CoreGraphics)
@@ -148,37 +152,90 @@ public struct Image : View, Renderable, Equatable {
 
     @Composable private func RenderAssetImage(asset: AssetImageInfo, label: Text?, aspectRatio: Double?, contentMode: ContentMode?, context: ComposeContext) {
         let url = asset.url
-        let model = ImageRequest.Builder(LocalContext.current)
-            .fetcherFactory(AssetURLFetcher.Factory()) // handler for asset:/ and jar:file:/ URLs
-            .decoderFactory(coil3.svg.SvgDecoder.Factory())
-            //.decoderFactory(coil3.gif.GifDecoder.Factory())
-            .decoderFactory(PdfDecoder.Factory())
-            .data(url)
-            .size(coil3.size.Size.ORIGINAL)
-            .memoryCacheKey(url.description)
-            .diskCacheKey(url.description)
-            .build()
+        let androidContext = LocalContext.current
 
         let shouldTint = (templateRenderingMode == .template) || (templateRenderingMode == nil && asset.isTemplateImage)
         let tintColor = shouldTint ? EnvironmentValues.shared._foregroundStyle?.asColor(opacity: 1.0, animationContext: context) ?? Color.primary.colorImpl() : nil
 
-        SubcomposeAsyncImage(model: model, contentDescription: nil, loading: { _ in
+        if EnvironmentValues.shared._subcomposeAsyncImage {
+            let dm = androidContext.resources.displayMetrics
+            let maxPx = max(Int(dm.widthPixels), Int(dm.heightPixels))
 
-        }, success: { state in
-            RenderPainter(painter: self.painter, tintColor: tintColor, scale: scale, aspectRatio: aspectRatio, contentMode: contentMode, context: context)
-        }, error: { state in
-        })
+            let cacheKey = "\(url.description)#\(maxPx)x\(maxPx)"
+            let model = remember(asset.url, maxPx) {
+                // Coil refuses to use its memory cache for .size(Size.ORIGINAL) requests!
+                // We're using maxPx as an arbitrary bound to force it to cache properly
+                // Coil memory-cache size validation is in MemoryCacheService.isCacheValueValidForSize:
+                // See compose-source/io-coil-kt-coil3/coil-core-android/commonMain/coil3/memory/MemoryCacheService.kt:127.
+                return ImageRequest.Builder(androidContext)
+                    .fetcherFactory(AssetURLFetcher.Factory()) // handler for asset:/ and jar:file:/ URLs
+                    .decoderFactory(coil3.svg.SvgDecoder.Factory())
+                    //.decoderFactory(coil3.gif.GifDecoder.Factory())
+                    .decoderFactory(PdfDecoder.Factory())
+                    .data(asset.url)
+                    .size(coil3.size.Size(width: maxPx, height: maxPx))
+                    .memoryCacheKey(cacheKey)
+                    .diskCacheKey(cacheKey)
+                    .build()
+            }
+
+            SubcomposeAsyncImage(model: model, contentDescription: nil, loading: { _ in
+
+            }, success: { state in
+                RenderPainter(painter: self.painter, tintColor: tintColor, scale: scale, aspectRatio: aspectRatio, contentMode: contentMode, context: context)
+            }, error: { state in
+
+            })
+            return
+        }
+
+        // Default: same Coil strategy as ``AsyncImage`` (constraint size resolver + ``rememberAsyncImagePainter``).
+        let sizeResolver = rememberConstraintsSizeResolver()
+        let cacheKey = "\(url.description)#layout"
+        let model = remember(asset.url, sizeResolver) {
+            return ImageRequest.Builder(androidContext)
+                .fetcherFactory(AssetURLFetcher.Factory()) // handler for asset:/ and jar:file:/ URLs
+                .decoderFactory(coil3.svg.SvgDecoder.Factory())
+                //.decoderFactory(coil3.gif.GifDecoder.Factory())
+                .decoderFactory(PdfDecoder.Factory())
+                .data(asset.url)
+                .size(sizeResolver)
+                .memoryCacheKey(cacheKey)
+                .diskCacheKey(cacheKey)
+                .build()
+        }
+        let painter = rememberAsyncImagePainter(model: model, contentScale: ContentScale.Fit)
+
+        let innerContext = context.content()
+        Box(modifier: context.modifier.then(sizeResolver), contentAlignment: androidx.compose.ui.Alignment.Center) {
+            let hasValidIntrinsic = !painter.intrinsicSize.isUnspecified && !painter.intrinsicSize.width.isNaN() && painter.intrinsicSize.width > 0 && !painter.intrinsicSize.height.isNaN() && painter.intrinsicSize.height > 0
+            if hasValidIntrinsic {
+                RenderPainter(painter: painter, tintColor: tintColor, scale: scale, aspectRatio: aspectRatio, contentMode: contentMode, context: innerContext)
+            } else if resizingMode == .stretch && contentMode == nil {
+                // Coil reports State.Empty on the first composition even when a cached image can draw
+                // in the first frame. A resizable image without a content mode fills the space it is
+                // offered whether or not its size is known, so keep that slot filled instead of briefly
+                // replacing cached icons with a 0x0 placeholder. With a content mode the size depends on
+                // the image's aspect ratio, which is unknown until Coil loads it: filling here would
+                // claim all the width a stack offers, e.g. for `.aspectRatio(contentMode: .fit)` icons.
+                RenderPainter(painter: painter, tintColor: tintColor, scale: scale, aspectRatio: aspectRatio, contentMode: contentMode, context: innerContext)
+            } else {
+                // Without a valid intrinsic, RenderPainter will try to render the painter with
+                // fillSize, which can break layout. We're rendering a 0x0 Box as a placeholder.
+                Box(modifier: innerContext.modifier.then(Modifier.size(0.dp)), contentAlignment: androidx.compose.ui.Alignment.Center) {}
+            }
+        }
     }
 
     @Composable private func RenderSymbolImage(name: String, url: URL, label: Text?, aspectRatio: Double?, contentMode: ContentMode?, context: ComposeContext) {
 
-        func symbolToImageVector(_ symbol: SymbolInfo, tintColor: androidx.compose.ui.graphics.Color) -> ImageVector {
+        func symbolToImageVector(_ symbol: SymbolInfo, tintColor: androidx.compose.ui.graphics.Color, fitToBounds: Bool) -> (ImageVector, Float) {
             // this is the default size for material icons (24f), defined in the internal MaterialIconDimension variable with the comment "All Material icons (currently) are 24dp by 24dp, with a viewport size of 24 by 24" at:
             // https://github.com/androidx/androidx/blob/androidx-main/compose/material/material-icons-core/src/commonMain/kotlin/androidx/compose/material/icons/Icons.kt#L257
             //let size = androidx.compose.ui.geometry.Size(Float(24), Float(24))
 
             // manually create the bounding rect for all the symbols so we know how to size the viewport and offset the group
-            // note that this does not take into account symbols that are designed to be smaller than their bounds, and ignores any baseline accommodation
+            // note that this ignores any baseline accommodation; symbols designed smaller than their bounds are handled below when the template has guides
             var symbolBounds = symbol.paths.first?.pathParser.toPath().getBounds() ?? Rect.Zero
             for symbolPath in symbol.paths.dropFirst() {
                 let bounds = symbolPath.pathParser.toPath().getBounds()
@@ -192,11 +249,11 @@ public struct Image : View, Renderable, Equatable {
 
             let symbolWidth = symbolBounds.right - symbolBounds.left
             let symbolHeight = symbolBounds.bottom - symbolBounds.top
-            let symbolSpan = maxOf(symbolWidth, symbolHeight)
+            let (symbolSpan, sizeRatio) = symbolViewport(width: symbolWidth, height: symbolHeight, capHeight: fitToBounds ? nil : symbol.capHeight, scale: symbol.size.scale)
 
             // the offsets are adjusted to center the symbol in the viewport
-            let symbolOffsetX = -symbolBounds.left + (symbolHeight > symbolWidth ? ((symbolHeight - symbolWidth) / Float(2.0)) : Float(0.0))
-            let symbolOffsetY = -symbolBounds.top + (symbolWidth > symbolHeight ? ((symbolWidth - symbolHeight) / Float(2.0)) : Float(0.0))
+            let symbolOffsetX = -symbolBounds.left + (symbolSpan - symbolWidth) / Float(2.0)
+            let symbolOffsetY = -symbolBounds.top + (symbolSpan - symbolHeight) / Float(2.0)
 
             //logger.debug("created union path symbolSpan=\(symbolSpan) bounds=\(symbolBounds)")
 
@@ -231,7 +288,7 @@ public struct Image : View, Renderable, Equatable {
                     }
                 }.build()
 
-            return imageVector
+            return (imageVector, sizeRatio)
         }
 
         // parse the Symbol Export XML and extract the SVG path representation that most closely matches the current font weight (e.g., "Black-S", "Regular-S", "Ultralight-S")
@@ -247,6 +304,8 @@ public struct Image : View, Renderable, Equatable {
             }
 
             var symbolInfos: [SymbolSize: SymbolInfo] = [:]
+
+            let capHeights = symbolCapHeights(document)
 
             let gnodes = document.getElementsByTagName("g")
             for symbolG in elements(gnodes) {
@@ -272,7 +331,7 @@ public struct Image : View, Renderable, Equatable {
                         }
                     }
 
-                    symbolInfos[symbolSize] = SymbolInfo(size: symbolSize, paths: paths)
+                    symbolInfos[symbolSize] = SymbolInfo(size: symbolSize, paths: paths, capHeight: capHeights[symbolSize.scale])
                 }
             }
 
@@ -283,8 +342,34 @@ public struct Image : View, Renderable, Equatable {
             parseSymbolXML(url)
         }
 
+        func swiftFontWeight(from composeFontWeight: FontWeight?) -> Font.Weight? {
+            guard let composeFontWeight else {
+                return nil
+            }
+            if composeFontWeight == FontWeight.Thin {
+                return .ultraLight
+            } else if composeFontWeight == FontWeight.ExtraLight {
+                return .thin
+            } else if composeFontWeight == FontWeight.Light {
+                return .light
+            } else if composeFontWeight == FontWeight.Normal {
+                return .regular
+            } else if composeFontWeight == FontWeight.Medium {
+                return .medium
+            } else if composeFontWeight == FontWeight.SemiBold {
+                return .semibold
+            } else if composeFontWeight == FontWeight.Bold {
+                return .bold
+            } else if composeFontWeight == FontWeight.ExtraBold {
+                return .heavy
+            } else if composeFontWeight == FontWeight.Black {
+                return .black
+            }
+            return nil
+        }
+
         // match the best symbol for the current font weight
-        let fontWeight = EnvironmentValues.shared._textEnvironment.fontWeight ?? Font.Weight.regular
+        let fontWeight = EnvironmentValues.shared._textEnvironment.fontWeight ?? swiftFontWeight(from: EnvironmentValues.shared.font?.fontImpl().fontWeight) ?? Font.Weight.regular
 
         // Exporting as "Static" will contain all 27 variants (9 weights * 3 sizes),
         // but "Variable" will only have 3: Ultralight-S, Regular-S, and Black-S
@@ -319,8 +404,8 @@ public struct Image : View, Renderable, Equatable {
 
         //logger.info("symbolInfos for name=\(name) against weightPriority=\(weightPriority): \(Array(symbolInfos.keys))")
         if let symbolInfo = weightPriority.compactMap({ symbolInfos[$0] }).first {
-            let imageVector = symbolToImageVector(symbolInfo, tintColor: tintColor)
-            RenderScaledImageVector(image: imageVector, name: name, aspectRatio: aspectRatio, contentMode: contentMode, context: context)
+            let (imageVector, sizeRatio) = symbolToImageVector(symbolInfo, tintColor: tintColor, fitToBounds: resizingMode == .stretch)
+            RenderScaledImageVector(image: imageVector, name: name, sizeRatio: sizeRatio, aspectRatio: aspectRatio, contentMode: contentMode, context: context)
         }
     }
 
@@ -387,7 +472,7 @@ public struct Image : View, Renderable, Equatable {
         RenderScaledImageVector(image: image, name: effectiveName, aspectRatio: aspectRatio, contentMode: contentMode, context: context)
     }
 
-    @Composable private func RenderScaledImageVector(image: ImageVector, name: String, aspectRatio: Double?, contentMode: ContentMode?, context: ComposeContext) {
+    @Composable private func RenderScaledImageVector(image: ImageVector, name: String, sizeRatio: Float = Float(1.0), aspectRatio: Double?, contentMode: ContentMode?, context: ComposeContext) {
 
         let tintColor = EnvironmentValues.shared._foregroundStyle?.asColor(opacity: 1.0, animationContext: context) ?? Color.primary.colorImpl()
         switch resizingMode {
@@ -401,7 +486,7 @@ public struct Image : View, Renderable, Equatable {
                 let textSizeDp = with(LocalDensity.current) {
                     textStyle.fontSize.toDp()
                 }
-                modifier = Modifier.size(textSizeDp)
+                modifier = Modifier.size(textSizeDp * sizeRatio)
             } else {
                 modifier = Modifier
             }
@@ -444,20 +529,29 @@ public struct Image : View, Renderable, Equatable {
         case "arrow.up": return "Icons.Outlined.ArrowUpward"
         case "arrowtriangle.down.fill": return "Icons.Outlined.ArrowDropDown" //􀄥
         case "arrow.forward": return "Icons.Outlined.ArrowForward" //􀰑
+        case "person.text.rectangle": return "Icons.Outlined.Badge"
+        case "barcode": return "Icons.Outlined.Badge"
+        case "chart.bar.xaxis": return "Icons.Outlined.BarChart"
+        case "bookmark": return "Icons.Outlined.BookmarkBorder" //􀉞
         case "wrench": return "Icons.Outlined.Build" //􀎕
         case "phone": return "Icons.Outlined.Call" //􀌾
+        case "bubble": return "Icons.Outlined.ChatBubbleOutline" //􀌪
+        case "message": return "Icons.Outlined.Chat" //􀌤
         case "checkmark.circle": return "Icons.Outlined.CheckCircle" //􀁢
         case "checkmark": return "Icons.Outlined.Check" //􀆅
         case "xmark": return "Icons.Outlined.Clear" //􀆄
         case "xmark.circle.fill": return "Icons.Filled.Cancel"
         case "pencil": return "Icons.Outlined.Create" //􀈊
+        case "barcode.viewfinder": return "Icons.Outlined.CropFree"
         case "calendar": return "Icons.Outlined.DateRange" //􀉉
         case "trash": return "Icons.Outlined.Delete" //􀈑
         case "envelope": return "Icons.Outlined.Email" //􀍕
         case "arrow.forward.square": return "Icons.Outlined.ExitToApp" //􀰔
+        case "safari": return "Icons.Outlined.Explore" //􀎬
         case "face.smiling": return "Icons.Outlined.Face" //􀎸
         case "heart": return "Icons.Outlined.FavoriteBorder" //􀊴
         case "heart.fill": return "Icons.Outlined.Favorite" //􀊵
+        case "exclamationmark.bubble": return "Icons.Outlined.Feedback" //􀌬
         case "house": return "Icons.Outlined.Home" //􀎞
         case "info.circle": return "Icons.Outlined.Info" //􀅴
         case "chevron.down": return "Icons.Outlined.KeyboardArrowDown" //􀆈
@@ -473,12 +567,15 @@ public struct Image : View, Renderable, Equatable {
         case "person": return "Icons.Outlined.Person" //􀉩
         case "mappin.circle": return "Icons.Outlined.Place" //􀎪
         case "play": return "Icons.Outlined.PlayArrow" //􀊃
+        case "camera.viewfinder": return "Icons.Outlined.QrCodeScanner"
         case "arrow.clockwise.circle": return "Icons.Outlined.Refresh" //􀚁
+        case "square.and.arrow.down": return "Icons.Outlined.SaveAlt" //􀈄
         case "magnifyingglass": return "Icons.Outlined.Search" //􀊫
         case "paperplane": return "Icons.Outlined.Send" //􀈟
         case "gearshape": return "Icons.Outlined.Settings" //􀣋
         case "square.and.arrow.up": return "Icons.Outlined.Share" //􀈂
         case "cart": return "Icons.Outlined.ShoppingCart" //􀍩
+        case "ellipsis.bubble": return "Icons.Outlined.Sms" //􀕺
         // #148 Icons.Outlined.Star is not actually outlined!
         // case "star": return "Icons.Outlined.Star" //􀋃
         case "hand.thumbsup": return "Icons.Outlined.ThumbUp" //􀉿
@@ -486,6 +583,7 @@ public struct Image : View, Renderable, Equatable {
 
         case "person.crop.square.fill": return "Icons.Filled.AccountBox" //􀉺
         case "person.crop.circle.fill": return "Icons.Filled.AccountCircle" //􀉮
+        case "bookmark.fill": return "Icons.Filled.Bookmark" //􀉟
         case "wrench.fill": return "Icons.Filled.Build" //􀎖
         case "phone.fill": return "Icons.Filled.Call" //􀌿
         case "checkmark.circle.fill": return "Icons.Filled.CheckCircle" //􀁣
@@ -813,23 +911,31 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.ArrowUpward": return Icons.Outlined.ArrowUpward
         case "Icons.Outlined.ArrowDropDown": return Icons.Outlined.ArrowDropDown
         case "Icons.Outlined.ArrowForward": return Icons.Outlined.ArrowForward // Compose 1.6 TODO: Icons.AutoMirrored.Outlined.ArrowForward
+        case "Icons.Outlined.Badge": return Icons.Outlined.Badge
+        case "Icons.Outlined.BarChart": return Icons.Outlined.BarChart
+        case "Icons.Outlined.BookmarkBorder": return Icons.Outlined.BookmarkBorder
         case "Icons.Outlined.Build": return Icons.Outlined.Build
         case "Icons.Outlined.Call": return Icons.Outlined.Call
+        case "Icons.Outlined.ChatBubbleOutline": return Icons.Outlined.ChatBubbleOutline
+        case "Icons.Outlined.Chat": return Icons.Outlined.Chat
         case "Icons.Outlined.CheckCircle": return Icons.Outlined.CheckCircle
         case "Icons.Outlined.Check": return Icons.Outlined.Check
         case "Icons.Outlined.Clear": return Icons.Outlined.Clear
         case "Icons.Filled.Cancel": return Icons.Filled.Cancel
         case "Icons.Outlined.Close": return Icons.Outlined.Close
         case "Icons.Outlined.Create": return Icons.Outlined.Create
+        case "Icons.Outlined.CropFree": return Icons.Outlined.CropFree
         case "Icons.Outlined.DateRange": return Icons.Outlined.DateRange
         case "Icons.Outlined.Delete": return Icons.Outlined.Delete
         case "Icons.Outlined.Done": return Icons.Outlined.Done
         case "Icons.Outlined.Edit": return Icons.Outlined.Edit
         case "Icons.Outlined.Email": return Icons.Outlined.Email
         case "Icons.Outlined.ExitToApp": return Icons.Outlined.ExitToApp // Compose 1.6 TODO: Icons.AutoMirrored.Outlined.ExitToApp
+        case "Icons.Outlined.Explore": return Icons.Outlined.Explore
         case "Icons.Outlined.Face": return Icons.Outlined.Face
         case "Icons.Outlined.FavoriteBorder": return Icons.Outlined.FavoriteBorder
         case "Icons.Outlined.Favorite": return Icons.Outlined.Favorite
+        case "Icons.Outlined.Feedback": return Icons.Outlined.Feedback
         case "Icons.Outlined.Home": return Icons.Outlined.Home
         case "Icons.Outlined.Info": return Icons.Outlined.Info
         case "Icons.Outlined.KeyboardArrowDown": return Icons.Outlined.KeyboardArrowDown
@@ -847,12 +953,15 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.Phone": return Icons.Outlined.Phone
         case "Icons.Outlined.Place": return Icons.Outlined.Place
         case "Icons.Outlined.PlayArrow": return Icons.Outlined.PlayArrow
+        case "Icons.Outlined.QrCodeScanner": return Icons.Outlined.QrCodeScanner
         case "Icons.Outlined.Refresh": return Icons.Outlined.Refresh
+        case "Icons.Outlined.SaveAlt": return Icons.Outlined.SaveAlt
         case "Icons.Outlined.Search": return Icons.Outlined.Search
         case "Icons.Outlined.Send": return Icons.Outlined.Send // Compose 1.6 TODO: Icons.AutoMirrored.Outlined.Send
         case "Icons.Outlined.Settings": return Icons.Outlined.Settings
         case "Icons.Outlined.Share": return Icons.Outlined.Share
         case "Icons.Outlined.ShoppingCart": return Icons.Outlined.ShoppingCart
+        case "Icons.Outlined.Sms": return Icons.Outlined.Sms
         case "Icons.Outlined.Star": return Icons.Outlined.Star
         case "Icons.Outlined.ThumbUp": return Icons.Outlined.ThumbUp
         case "Icons.Outlined.Warning": return Icons.Outlined.Warning
@@ -866,6 +975,7 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Filled.ArrowBack": return Icons.Filled.ArrowBack // Compose 1.6 TODO: Icons.AutoMirrored.Filled.ArrowBack
         case "Icons.Filled.ArrowDropDown": return Icons.Filled.ArrowDropDown
         case "Icons.Filled.ArrowForward": return Icons.Filled.ArrowForward // Compose 1.6 TODO: Icons.AutoMirrored.Filled.ArrowForward
+        case "Icons.Filled.Bookmark": return Icons.Filled.Bookmark
         case "Icons.Filled.Build": return Icons.Filled.Build
         case "Icons.Filled.Call": return Icons.Filled.Call
         case "Icons.Filled.CheckCircle": return Icons.Filled.CheckCircle
@@ -1414,9 +1524,52 @@ extension View {
 }
 
 #if SKIP
+/// The cap height of each symbol scale ("S", "M", "L"), from the `Baseline-<scale>` and `Capline-<scale>` guides of an SF Symbols template.
+func symbolCapHeights(_ document: org.w3c.dom.Document) -> [String: Float] {
+    var baselines: [String: Float] = [:]
+    var caplines: [String: Float] = [:]
+    let lines = document.getElementsByTagName("line")
+    for i in 0..<lines.length {
+        guard let line = lines.item(i) as? org.w3c.dom.Element, let y = line.getAttribute("y1").toFloatOrNull() else {
+            continue
+        }
+        let lineID = line.getAttribute("id")
+        if lineID.hasPrefix("Baseline-") {
+            baselines[lineID.removePrefix("Baseline-")] = y
+        } else if lineID.hasPrefix("Capline-") {
+            caplines[lineID.removePrefix("Capline-")] = y
+        }
+    }
+    var capHeights: [String: Float] = [:]
+    for (scale, baseline) in baselines {
+        if let capline = caplines[scale], baseline > capline {
+            capHeights[scale] = baseline - capline
+        }
+    }
+    return capHeights
+}
+
+/// The square viewport for a symbol's ink box, and the rendered size relative to the font size.
+///
+/// Without a cap height the ink is stretched to the font size. With one, the symbol keeps its designed size like on Darwin:
+/// the template's cap height is the font's (SF Pro: 0.7046 em), so the viewport is padded to one em. Image.Scale is always
+/// medium here, so small and large variants are scaled by the ratio between the symbol scales (1 : 1.276 : 1.647).
+func symbolViewport(width: Float, height: Float, capHeight: Float?, scale: String) -> (span: Float, sizeRatio: Float) {
+    let inkSpan = max(width, height)
+    guard let capHeight = capHeight else {
+        return (inkSpan, Float(1.0))
+    }
+    let scaleToMedium: Float = scale == "S" ? Float(1.276) : scale == "L" ? Float(1.276 / 1.647) : Float(1.0)
+    let em = capHeight / Float(0.7046) / scaleToMedium
+    let span = max(inkSpan, em)
+    return (span, span / em)
+}
+
 private struct SymbolInfo {
     let size: SymbolSize
     let paths: [SymbolPath]
+    /// Distance between the template's `Baseline-<scale>` and `Capline-<scale>` guides, if the export has them
+    let capHeight: Float?
 }
 
 private struct SymbolPath {
@@ -1535,6 +1688,11 @@ private enum SymbolSize : String {
     case BoldL = "Bold-L"
     case HeavyL = "Heavy-L"
     case BlackL = "Black-L"
+
+    /// The symbol scale: "S", "M" or "L"
+    var scale: String {
+        return String(rawValue.last!)
+    }
 
     var fontWeight: Font.Weight {
         switch self {

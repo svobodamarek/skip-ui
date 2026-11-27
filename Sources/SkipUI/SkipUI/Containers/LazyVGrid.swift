@@ -1,5 +1,4 @@
 // Copyright 2023–2026 Skip
-// SPDX-License-Identifier: MPL-2.0
 #if !SKIP_BRIDGE
 #if SKIP
 import androidx.compose.foundation.gestures.FlingBehavior
@@ -15,16 +14,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 #elseif canImport(CoreGraphics)
 import struct CoreGraphics.CGFloat
@@ -79,11 +73,15 @@ public struct LazyVGrid: View, Renderable {
             // Every item is built alike: a container in a new item starts from what the one at its
             // place in the item before learned (FlexibleSite in FlexiblePropagation.kt)
             EnvironmentValues.shared._flexibleSite?.itemRoots = true
-            IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier) { _, safeAreaEdges in
+            let gridState = rememberLazyGridState(initialFirstVisibleItemIndex = isSearchable ? 1 : 0)
+            let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(gridState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
+            let coroutineScope = rememberCoroutineScope()
+            if scrollAxes.contains(Axis.Set.vertical) {
+                PreferenceValues.shared.contribute(context: context, key: ToolbarPreferenceKey.self, value: ToolbarPreferences(scrollableState: gridState, for: [ToolbarPlacement.bottomBar]))
+                PreferenceValues.shared.contribute(context: context, key: TabBarPreferenceKey.self, value: ToolbarBarPreferences(scrollableState: gridState))
+            }
+            IgnoresSafeAreaLayout(expandInto: [], checkEdges: [.bottom], modifier: modifier, logTag: "LazyVGrid") { _, _ in
                 // Integrate with our scroll-to-top and ScrollViewReader
-                let gridState = rememberLazyGridState(initialFirstVisibleItemIndex = isSearchable ? 1 : 0)
-                let flingBehavior = scrollTargetBehavior is ViewAlignedScrollTargetBehavior ? rememberSnapFlingBehavior(gridState, SnapPosition.Start) : ScrollableDefaults.flingBehavior()
-                let coroutineScope = rememberCoroutineScope()
                 PreferenceValues.shared.contribute(context: context, key: ScrollToTopPreferenceKey.self, value: ScrollToTopAction(key: gridState) {
                     coroutineScope.launch {
                         gridState.animateScrollToItem(0)
@@ -101,10 +99,6 @@ public struct LazyVGrid: View, Renderable {
                     }
                 }
                 PreferenceValues.shared.contribute(context: context, key: ScrollToIDPreferenceKey.self, value: scrollToID)
-                if safeAreaEdges.contains(Edge.Set.bottom) {
-                    PreferenceValues.shared.contribute(context: context, key: ToolbarPreferenceKey.self, value: ToolbarPreferences(scrollableState: gridState, for: [ToolbarPlacement.bottomBar]))
-                    PreferenceValues.shared.contribute(context: context, key: TabBarPreferenceKey.self, value: ToolbarBarPreferences(scrollableState: gridState))
-                }
 
                 // Observe scroll position changes and contribute them via preferences
                 // In a composable of its own: the first visible index changes all the
@@ -163,7 +157,7 @@ public struct LazyVGrid: View, Renderable {
                                     }
                                 }
                             },
-                            sectionHeader: { content in
+                            sectionHeader: { content, _ in
                                 for renderable in content {
                                     item(span: { GridItemSpan(maxLineSpan) }) {
                                         Box(contentAlignment: androidx.compose.ui.Alignment.Center) {
@@ -171,8 +165,9 @@ public struct LazyVGrid: View, Renderable {
                                         }
                                     }
                                 }
+                                return max(1, content.size)
                             },
-                            sectionFooter: { content in
+                            sectionFooter: { content, _, _ in
                                 for renderable in content {
                                     item(span: { GridItemSpan(maxLineSpan) }) {
                                         Box(contentAlignment: androidx.compose.ui.Alignment.Center) {
@@ -180,6 +175,7 @@ public struct LazyVGrid: View, Renderable {
                                         }
                                     }
                                 }
+                                return max(1, content.size)
                             }
                         )
                         if isSearchable {
