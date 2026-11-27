@@ -19,14 +19,20 @@ final class EnvironmentSupportTests: SkipUITestCase {
         XCTAssertTrue(state.value === changed)
     }
 
-    func testUnknownAndBuiltinValuesRetainExistingIdentitySemantics() {
+    func testUnknownValuesUseIdentityAndBuiltinValuesUseEquality() {
         let unknown = EnvironmentSupport(valueHolder: 0)
         let state = mutableStateOf(unknown)
         let replacement = EnvironmentSupport(valueHolder: 0)
         state.value = replacement
         XCTAssertTrue(state.value === replacement)
         XCTAssertFalse(unknown == replacement)
-        XCTAssertFalse(EnvironmentSupport(builtinValue: "dark") == EnvironmentSupport(builtinValue: "dark"))
+        let dark = EnvironmentSupport(builtinValue: "dark")
+        let equalDark = EnvironmentSupport(builtinValue: "dark")
+        XCTAssertEqual(dark, equalDark)
+        XCTAssertEqual(dark.hashCode(), equalDark.hashCode())
+        XCTAssertFalse(dark == EnvironmentSupport(builtinValue: "light"))
+        XCTAssertFalse(unknown == EnvironmentSupport(builtinValue: nil))
+        XCTAssertFalse(dark == EnvironmentSupport(valueHolder: 0, comparison: "dark"))
         XCTAssertFalse(unknown == EnvironmentSupport(valueHolder: 0, comparison: "dark"))
     }
 }
