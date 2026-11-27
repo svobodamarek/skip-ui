@@ -55,16 +55,22 @@ internal class GeometryReaderState {
 
     /// Measured size remains valid even when an ancestor clips the global bounding rectangle.
     fun update(coordinates: LayoutCoordinates) {
-        this.coordinates = coordinates
         val size = coordinates.size
         val current = Snapshot.withoutReadObservation { layout.value }
         if (!isFrameWanted && current != null) {
             if (current.size != size) {
                 layout.value = Layout(size, current.frame)
             }
-            return
+        } else {
+            update(size, coordinates.boundsInRoot())
         }
-        layout.value = Layout(size, coordinates.boundsInRoot())
+        this.coordinates = coordinates
+    }
+
+    /** A captured layout has no live coordinates to resample on a later frame read. */
+    fun update(size: IntSize, frame: Rect) {
+        coordinates = null
+        layout.value = Layout(size, frame)
     }
 
     /** Compare inset distances, while other safe-area consumers retain their absolute bounds. */
