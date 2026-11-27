@@ -293,7 +293,8 @@ public final class LazyItemCollector {
         // which is scrolled to whenever a row is added) is found without asking for the
         // identifier of any row of the run.
         var singleIndex = startItemIndex
-        for content in self.content {
+        for element in self.content {
+            let content: Content = element
             switch content {
             case .items(let start, let count, let idMap, _):
                 if count == 1, let idMap, !isLazyKeyed(idMap), idMap(start) == id {
