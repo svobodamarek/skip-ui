@@ -536,7 +536,6 @@ public struct Image : View, Renderable, Equatable {
         case "wrench": return "Icons.Outlined.Build" //􀎕
         case "phone": return "Icons.Outlined.Call" //􀌾
         case "bubble": return "Icons.Outlined.ChatBubbleOutline" //􀌪
-        case "message": return "Icons.Outlined.Chat" //􀌤
         case "checkmark.circle": return "Icons.Outlined.CheckCircle" //􀁢
         case "checkmark": return "Icons.Outlined.Check" //􀆅
         case "xmark": return "Icons.Outlined.Clear" //􀆄
@@ -569,7 +568,6 @@ public struct Image : View, Renderable, Equatable {
         case "play": return "Icons.Outlined.PlayArrow" //􀊃
         case "camera.viewfinder": return "Icons.Outlined.QrCodeScanner"
         case "arrow.clockwise.circle": return "Icons.Outlined.Refresh" //􀚁
-        case "square.and.arrow.down": return "Icons.Outlined.SaveAlt" //􀈄
         case "magnifyingglass": return "Icons.Outlined.Search" //􀊫
         case "paperplane": return "Icons.Outlined.Send" //􀈟
         case "gearshape": return "Icons.Outlined.Settings" //􀣋
@@ -696,7 +694,6 @@ public struct Image : View, Renderable, Equatable {
         case "bell.badge": return "Icons.Outlined.NotificationsActive"
         case "bell.slash": return "Icons.Outlined.NotificationsOff"
         case "book": return "Icons.Outlined.MenuBook"
-        case "bookmark": return "Icons.Outlined.BookmarkBorder"
         case "briefcase": return "Icons.Outlined.Work"
         case "briefcase.fill": return "Icons.Filled.Work"
         case "bubble.left": return "Icons.Outlined.ChatBubbleOutline"
@@ -710,7 +707,6 @@ public struct Image : View, Renderable, Equatable {
         case "cat": return "Icons.Outlined.Pets"
         case "chart.bar": return "Icons.Outlined.BarChart"
         case "chart.bar.fill": return "Icons.Filled.BarChart"
-        case "chart.bar.xaxis": return "Icons.Outlined.BarChart"
         case "chart.line.uptrend.xyaxis": return "Icons.Outlined.ShowChart"
         case "chart.line.uptrend.xyaxis.circle": return "Icons.Outlined.ShowChart"
         case "checklist": return "Icons.Outlined.Checklist"
@@ -739,7 +735,6 @@ public struct Image : View, Renderable, Equatable {
         case "envelope.badge": return "Icons.Outlined.MarkEmailUnread"
         case "envelope.open": return "Icons.Outlined.Drafts"
         case "eraser": return "Icons.Outlined.CleaningServices"
-        case "exclamationmark.bubble": return "Icons.Outlined.Feedback"
         case "exclamationmark.circle": return "Icons.Outlined.ErrorOutline"
         case "exclamationmark.circle.fill": return "Icons.Filled.Error"
         case "externaldrive": return "Icons.Outlined.Storage"
@@ -820,7 +815,6 @@ public struct Image : View, Renderable, Equatable {
         case "person.crop.circle.badge.questionmark": return "Icons.Outlined.AccountCircle"
         case "person.crop.circle.badge.xmark": return "Icons.Outlined.PersonOff"
         case "person.fill.badge.plus": return "Icons.Filled.PersonAdd"
-        case "person.text.rectangle": return "Icons.Outlined.Badge"
         case "phone.arrow.down.left": return "Icons.Outlined.CallReceived"
         case "phone.arrow.down.left.fill": return "Icons.Filled.CallReceived"
         case "phone.arrow.up.right": return "Icons.Outlined.CallMade"
@@ -850,7 +844,6 @@ public struct Image : View, Renderable, Equatable {
         case "rectangle.split.3x1": return "Icons.Outlined.ViewColumn"
         case "rectangle.stack": return "Icons.Outlined.Layers"
         case "rectangle.stack.badge.play": return "Icons.Outlined.VideoLibrary"
-        case "safari": return "Icons.Outlined.Explore"
         case "scope": return "Icons.Outlined.GpsFixed"
         case "server.rack": return "Icons.Outlined.Dns"
         case "sidebar.left": return "Icons.Outlined.ViewSidebar"
@@ -1217,10 +1210,8 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.NotificationsActive": return Icons.Outlined.NotificationsActive
         case "Icons.Outlined.NotificationsOff": return Icons.Outlined.NotificationsOff
         case "Icons.Outlined.MenuBook": return Icons.Outlined.MenuBook
-        case "Icons.Outlined.BookmarkBorder": return Icons.Outlined.BookmarkBorder
         case "Icons.Outlined.Work": return Icons.Outlined.Work
         case "Icons.Filled.Work": return Icons.Filled.Work
-        case "Icons.Outlined.ChatBubbleOutline": return Icons.Outlined.ChatBubbleOutline
         case "Icons.Outlined.Forum": return Icons.Outlined.Forum
         case "Icons.Outlined.Business": return Icons.Outlined.Business
         case "Icons.Outlined.Event": return Icons.Outlined.Event
@@ -1229,7 +1220,6 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Filled.PhotoCamera": return Icons.Filled.PhotoCamera
         case "Icons.Outlined.DirectionsCar": return Icons.Outlined.DirectionsCar
         case "Icons.Outlined.Pets": return Icons.Outlined.Pets
-        case "Icons.Outlined.BarChart": return Icons.Outlined.BarChart
         case "Icons.Filled.BarChart": return Icons.Filled.BarChart
         case "Icons.Outlined.ShowChart": return Icons.Outlined.ShowChart
         case "Icons.Outlined.Checklist": return Icons.Outlined.Checklist
@@ -1256,7 +1246,6 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.MarkEmailUnread": return Icons.Outlined.MarkEmailUnread
         case "Icons.Outlined.Drafts": return Icons.Outlined.Drafts
         case "Icons.Outlined.CleaningServices": return Icons.Outlined.CleaningServices
-        case "Icons.Outlined.Feedback": return Icons.Outlined.Feedback
         case "Icons.Outlined.ErrorOutline": return Icons.Outlined.ErrorOutline
         case "Icons.Filled.Error": return Icons.Filled.Error
         case "Icons.Outlined.Storage": return Icons.Outlined.Storage
@@ -1320,7 +1309,6 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.PersonRemove": return Icons.Outlined.PersonRemove
         case "Icons.Outlined.PersonOff": return Icons.Outlined.PersonOff
         case "Icons.Filled.PersonAdd": return Icons.Filled.PersonAdd
-        case "Icons.Outlined.Badge": return Icons.Outlined.Badge
         case "Icons.Outlined.CallReceived": return Icons.Outlined.CallReceived
         case "Icons.Filled.CallReceived": return Icons.Filled.CallReceived
         case "Icons.Outlined.CallMade": return Icons.Outlined.CallMade
@@ -1347,7 +1335,6 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.Logout": return Icons.Outlined.Logout
         case "Icons.Outlined.ViewColumn": return Icons.Outlined.ViewColumn
         case "Icons.Outlined.Layers": return Icons.Outlined.Layers
-        case "Icons.Outlined.Explore": return Icons.Outlined.Explore
         case "Icons.Outlined.GpsFixed": return Icons.Outlined.GpsFixed
         case "Icons.Outlined.Dns": return Icons.Outlined.Dns
         case "Icons.Outlined.ViewSidebar": return Icons.Outlined.ViewSidebar
@@ -1357,7 +1344,6 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.Gif": return Icons.Outlined.Gif
         case "Icons.Filled.VolumeUp": return Icons.Filled.VolumeUp
         case "Icons.Outlined.SportsBasketball": return Icons.Outlined.SportsBasketball
-        case "Icons.Outlined.SaveAlt": return Icons.Outlined.SaveAlt
         case "Icons.Outlined.ContentCopy": return Icons.Outlined.ContentCopy
         case "Icons.Outlined.StarBorder": return Icons.Outlined.StarBorder
         case "Icons.Outlined.StarOutline": return Icons.Outlined.StarOutline
