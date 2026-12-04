@@ -8,8 +8,8 @@ let package = Package(
         .library(name: "SkipUI", targets: ["SkipUI"]),
     ],
     dependencies: [ 
-        .package(url: "https://github.com/svobodamarek/skip.git", branch: "feature/android-parity"),
-        .package(url: "https://github.com/svobodamarek/skip-model", branch: "feature/android-parity"),
+        .package(url: "https://github.com/svobodamarek/skip.git", branch: "main"),
+        .package(url: "https://github.com/svobodamarek/skip-model", branch: "main"),
         .package(url: "https://github.com/skiptools/skip-foundation.git", from: "1.4.9"),
     ],
     targets: [
