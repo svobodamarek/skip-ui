@@ -844,6 +844,8 @@ public struct Image : View, Renderable, Equatable {
         case "rectangle.split.3x1": return "Icons.Outlined.ViewColumn"
         case "rectangle.stack": return "Icons.Outlined.Layers"
         case "rectangle.stack.badge.play": return "Icons.Outlined.VideoLibrary"
+        case "rotate.left": return "Icons.Outlined.RotateLeft"
+        case "rotate.right": return "Icons.Outlined.RotateRight"
         case "scope": return "Icons.Outlined.GpsFixed"
         case "server.rack": return "Icons.Outlined.Dns"
         case "sidebar.left": return "Icons.Outlined.ViewSidebar"
@@ -1335,6 +1337,8 @@ public struct Image : View, Renderable, Equatable {
         case "Icons.Outlined.Logout": return Icons.Outlined.Logout
         case "Icons.Outlined.ViewColumn": return Icons.Outlined.ViewColumn
         case "Icons.Outlined.Layers": return Icons.Outlined.Layers
+        case "Icons.Outlined.RotateLeft": return Icons.Outlined.RotateLeft
+        case "Icons.Outlined.RotateRight": return Icons.Outlined.RotateRight
         case "Icons.Outlined.GpsFixed": return Icons.Outlined.GpsFixed
         case "Icons.Outlined.Dns": return Icons.Outlined.Dns
         case "Icons.Outlined.ViewSidebar": return Icons.Outlined.ViewSidebar
